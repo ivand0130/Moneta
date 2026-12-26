@@ -24,8 +24,8 @@ sheet by the owner:
 - Fixed: whole numbers ending in zeros lost them in the price reminder for
   nominal assets (5.000.000 → "5")
 To do on the real sheet: clasp push, upgradeSheets, importCheck, importRun,
-new deployment version. Waiting for the owner: the category names in the
-main sheet, to match the imported rows to them. Old months have no portfolio value or net worth (never recorded).
+new deployment version. The import file matches the owner's own category
+list (no categories added) and has been sent to the owner. Old months have no portfolio value or net worth (never recorded).
 
 ## Deferred (agreed, must be picked up later — do not drop)
 (none open. The AI parsing fallback was built in Phase 3.)

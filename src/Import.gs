@@ -32,6 +32,7 @@ function importCheck() {
   const problems = importProblems_(data).concat(importSheetProblems_());
   importSummary_(data).forEach(function (l) { console.log(l); });
   if (openMainSheet_() !== null) {
+    console.log('The bot uses this sheet now: ' + openMainSheet_().getName() + ' ' + openMainSheet_().getUrl());
     console.log('Your categories are kept: ' + loadCategories_(openMainSheet_()).map(function (c) {
       return c.name + (c.budget ? ' (budget ' + formatRp_(c.budget) + ')' : '');
     }).join(', '));
@@ -233,8 +234,12 @@ function fillImport_(ss, part, data, old) {
   writeRowsByHeaders_(settings, 2, oldUsers);
   importTexts_(oldSettings, 'Setting', ['Setting', 'Value']).forEach(function (s) { setSettingValue_(ss, s['Setting'], s['Value']); });
   Object.keys(data.settings).forEach(function (k) { setSettingValue_(ss, k, data.settings[k]); });
-  importClear_(settings, ['investment categories']);
-  writeRowsByHeaders_(settings, 2, data.investmentCategories.map(function (c) { return { 'Investment Categories': c }; }));
+  [['Investment Categories', data.investmentCategories], ['Wallet Groups', []]].forEach(function (x) { // your lists + what the file needs
+    const mine = importTexts_(oldSettings, x[0], [x[0]]).map(function (r) { return r[x[0]]; });
+    const list = mine.concat(x[1].filter(function (n) { return mine.indexOf(n) === -1; }));
+    importClear_(settings, [x[0].toLowerCase()]);
+    writeRowsByHeaders_(settings, 2, list.map(function (n) { const o = {}; o[x[0]] = n; return o; }));
+  });
 
   // Categories: yours from the sheet in use (budgets, keywords, default wallets), then the file's names that are missing.
   // History gets no budgets: old months would otherwise be compared with today's budgets in /report.

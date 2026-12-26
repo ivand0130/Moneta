@@ -49,6 +49,8 @@ Bot replies in English; user input may be English or Bahasa Indonesia.
 - Wallets.gs, Categories.gs, Contacts.gs, Transactions.gs, Debts.gs,
   Investments.gs, Favorites.gs, OCR.gs, Reminders.gs, Closing.gs,
   Reports.gs, Security.gs, Template.gs
+- Import.gs: one-time import from another money app (importCheck, importRun,
+  importUndo). The data file is private and never committed
 - Tests.gs: plain functions I can run from the Apps Script editor (e.g.
   testParser) that log PASS/FAIL. Keep parser tests up to date
 

@@ -25,6 +25,13 @@
  * - Quantity is the REMAINING quantity (sales reduce it); Acquisition Cost
  *   keeps the original total. Current Value / Gain formulas use Quantity.
  *
+ * US stocks (Currency = USD): the sheet keeps Acquisition Price, Current
+ * Price and Sale Price in dollars plus the rate (Buy Rate / Rate); every total
+ * is Rupiah. In the code all prices are Rupiah too (invFromRow_ converts,
+ * the writers convert back with priceToSheet_), so sums, sales, reports and
+ * closing need no currency logic. The rate is Settings → USD Rate, updated
+ * with "/inv update" + a line "USD 18.442". "$140" works in buy/sell/update.
+ *
  * Money moves: a buy is a Transactions row "Investment Buy" (Direction
  * Transfer, source wallet → category wallet); a sale is "Investment Sell"
  * (category wallet → destination). Neither is income or expense. The category
@@ -92,7 +99,7 @@ function roundInv_(n) {
 /** Indonesian number: 1234.5 → "1.234,5" (up to `dec` decimals, default 4). */
 function formatNumId_(n, dec) {
   const v = roundInv_(Number(n) || 0);
-  const fixed = Math.abs(v).toFixed(dec === undefined ? 4 : dec).replace(/\.?0+$/, '');
+  const fixed = Math.abs(v).toFixed(dec === undefined ? 4 : dec).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, ''); // zeros after the comma only
   const parts = fixed.split('.');
   return (v < 0 ? '−' : '') + parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (parts[1] ? ',' + parts[1] : '');
 }
@@ -131,6 +138,94 @@ function storedPrice_(typed, suffix, unit) {
   return typed;
 }
 
+// ---------------------------------------------------------------------------
+// US dollars
+// ---------------------------------------------------------------------------
+
+/** "$1,444.50" / "140.86" / "140,86" → number, or null. Dollar style: a single dot is always the decimal point. */
+function parseUsd_(s) {
+  s = String(s).trim().replace(/^(us)?\$/i, '').replace(/^usd/i, '');
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) return Number(s.replace(/,/g, ''));
+  if (/^\d{1,3}(\.\d{3})+,\d+$/.test(s)) return Number(s.replace(/\./g, '').replace(',', '.'));
+  return /^\d+,\d+$/.test(s) ? Number(s.replace(',', '.')) : null;
+}
+
+/** Dollar amounts in a message become Rupiah ("$140/lembar" → "rp2581880.0000/lembar"), so every rule keeps working. */
+function usdTextToRp_(text, rate) {
+  if (!rate) return String(text || '');
+  return String(text || '').replace(/(?:\bus)?\$\s*(\d[\d.,]*\d|\d)|\busd\s*(\d[\d.,]*\d|\d)/gi, function (all, a, b) {
+    const v = parseUsd_(a || b);
+    return v === null ? all : 'rp' + (v * rate).toFixed(4);
+  });
+}
+
+function hasUsd_(text) {
+  return /\$\s*\d|\busd\b/i.test(String(text || ''));
+}
+
+/** Settings → USD Rate of this spreadsheet (an archive keeps the rate of its month). */
+function usdRateOf_(ss) {
+  const sheet = ss.getSheetByName(TAB.SETTINGS);
+  const row = sheet === null ? null : readTableByHeaders_(sheet, 'Setting').filter(function (r) {
+    return String(r['setting']).trim().toLowerCase() === SETTING.USD_RATE.toLowerCase();
+  })[0];
+  const value = row ? row['value'] : '';
+  const digits = String(typeof value === 'number' ? Math.round(value) : value).replace(/[^\d]/g, '');
+  return Number(digits) || Number(settingDefault_(SETTING.USD_RATE));
+}
+
+/** A Rupiah price of this row as the sheet stores it (dollars for USD rows). */
+function priceToSheet_(inv, price) {
+  return inv.currency === 'USD' ? roundInv_(price / inv.rate) : price;
+}
+
+/** "$735.99" */
+function formatUsd_(n) {
+  const p = (Math.round(n * 100) / 100).toFixed(2).split('.');
+  return '$' + p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + p[1];
+}
+
+/** formatInvPrice_, with the dollar price first for USD assets: "$140.00/lembar (Rp2.581.880)". */
+function formatInvPriceFx_(price, unit, currency, rate) {
+  if (currency !== 'USD' || !rate) return formatInvPrice_(price, unit);
+  return formatUsd_(price / rate) + '/' + (unit === 'lot' ? 'lembar' : unitLabel_(unit)) + ' (' + formatRp_(Math.round(price)) + ')';
+}
+
+/** Dollar number format on the price cells of USD rows, Rupiah on the others (rows move at closing). */
+function formatUsdRows_(ss) {
+  const usd = {};
+  const paint = function (tabName, key, headers, isUsd) {
+    const sheet = ss.getSheetByName(tabName);
+    if (sheet === null) return;
+    const map = getHeaderMap_(sheet);
+    const rows = readTableByHeaders_(sheet, key);
+    if (rows.length === 0) return;
+    const by = {};
+    let last = 1;
+    rows.forEach(function (r) { by[r._row] = isUsd(r); last = Math.max(last, r._row); });
+    headers.forEach(function (h) {
+      if (map[h] === undefined) return;
+      const formats = [];
+      for (let i = 2; i <= last; i++) formats.push([by[i] ? FMT.USD : FMT.RP]);
+      sheet.getRange(2, map[h] + 1, formats.length, 1).setNumberFormats(formats);
+    });
+  };
+  paint(TAB.INVESTMENTS, 'Asset Name', ['acquisition price', 'current price'], function (r) {
+    const yes = /^usd$/i.test(String(r['currency'] || '').trim());
+    if (yes) usd[String(r['inv id']).trim()] = true;
+    return yes;
+  });
+  paint(TAB.SALES, 'Inv ID', ['sale price'], function (r) { return Number(r['rate']) > 0; });
+  paint(TAB.PRICES, 'Inv ID', ['price'], function (r) { return !!usd[String(r['inv id']).trim()]; });
+}
+
+/** formatUsdRows_ after a save: only when a USD asset is involved; a cosmetic step, so it never fails the save. */
+function paintUsd_(ss, currency) {
+  if (currency !== 'USD') return;
+  try { formatUsdRows_(ss); } catch (err) { logError_('formatUsdRows_', err); }
+}
+
 /** "Emas 3 jt/ gr" → "Emas 3jt/gr", "Rp 10jt" → "Rp10jt", "1.350 rb" → "1.350rb" (before tokenizing). */
 function normalizeInvText_(text) {
   return String(text || '')
@@ -166,23 +261,33 @@ function unitFor_(wallets, category, assetUnit, typedUnit) {
 function loadInvestments_(ss) {
   const sheet = ss.getSheetByName(TAB.INVESTMENTS);
   if (sheet === null) return [];
-  return readTableByHeaders_(sheet, 'Asset Name').map(invFromRow_);
+  const rows = readTableByHeaders_(sheet, 'Asset Name');
+  const usd = rows.some(function (r) { return /^usd$/i.test(String(r['currency'] || '').trim()); });
+  const rate = usd ? usdRateOf_(ss) : 1;
+  return rows.map(function (r) { return invFromRow_(r, rate); });
 }
 
-function invFromRow_(r) {
+/** One row; prices of a USD row are converted to Rupiah (bought: Buy Rate, now: rate), rawCurrent = as in the sheet. */
+function invFromRow_(r, rate) {
   const n = function (k) { const v = r[k]; return typeof v === 'number' ? v : (parseDecimalId_(String(v || '').trim()) || 0); };
   const unitRaw = String(r['unit'] || '').trim().toLowerCase();
   const qty = n('quantity');
   const status = String(r['status'] || '').trim();
   const cur = r['current price'];
+  const isUsd = /^usd$/i.test(String(r['currency'] || '').trim());
+  const now = isUsd ? rate : 1;
+  const bought = isUsd ? n('buy rate') || rate : 1;
+  const hasCur = !(cur === '' || cur === null || cur === undefined);
   return {
     id: String(r['inv id'] || '').trim(), link: String(r['link id'] || '').trim(),
     date: dateOrNull_(r['investment date']), category: String(r['investment category'] || '').trim(),
     // The investment wallet holding it (drives the wallet balance); rows from before have only the category = wallet.
     invWallet: String(r['investment wallet'] || r['investment category'] || '').trim(),
     asset: String(r['asset name'] || '').trim(), platform: String(r['platform'] || '').trim(),
-    unit: INV_UNIT_WORDS[unitRaw] || unitRaw, qty: qty, price: n('acquisition price'), cost: n('acquisition cost'),
-    current: cur === '' || cur === null || cur === undefined ? null : n('current price'),
+    unit: INV_UNIT_WORDS[unitRaw] || unitRaw, qty: qty, price: n('acquisition price') * bought,
+    currency: isUsd ? 'USD' : 'IDR', rate: now, buyRate: bought, noBuyRate: isUsd && !n('buy rate'),
+    rawCurrent: hasCur ? n('current price') : null, cost: n('acquisition cost'),
+    current: hasCur ? n('current price') * now : null,
     lastUpdate: dateOrNull_(r['last price update']), source: String(r['source wallet'] || '').trim(),
     status: status, holding: qty > 0 && !/^sold$/i.test(status), row: r._row
   };
@@ -201,7 +306,7 @@ function ensureInvestmentRows_(ss) {
   const sheet = ss.getSheetByName(TAB.INVESTMENTS);
   if (sheet === null || sheet.getLastRow() < 2) return;
   const rows = loadInvestments_(ss);
-  const fix = rows.filter(function (x) { return !x.id || !x.status || (!x.cost && x.qty && x.price); });
+  const fix = rows.filter(function (x) { return !x.id || !x.status || (!x.cost && x.qty && x.price) || x.noBuyRate; });
   if (fix.length === 0) return;
   let max = 0;
   rows.forEach(function (x) { const m = x.id.match(/^INV-(\d+)$/i); if (m) max = Math.max(max, Number(m[1])); });
@@ -209,6 +314,7 @@ function ensureInvestmentRows_(ss) {
     const values = {};
     if (!x.id) values['Inv ID'] = 'INV-' + String(++max).padStart(4, '0');
     if (!x.status) values['Status'] = x.qty > 0 ? 'Holding' : 'Sold';
+    if (x.noBuyRate) values['Buy Rate'] = x.rate; // typed in the sheet without one: today's rate
     if (!x.cost && x.qty && x.price) values['Acquisition Cost'] = roundInv_(x.qty * lotMult_(x.unit) * x.price);
     writeRowsByHeaders_(sheet, x.row, [values]);
   });
@@ -234,13 +340,13 @@ function syncSheetPrices_(ss) {
   try {
     let invs = loadInvestments_(ss);
     const needsFix = function (list) {
-      return list.some(function (x) { return !x.id || !x.status || (!x.cost && x.qty && x.price); });
+      return list.some(function (x) { return !x.id || !x.status || (!x.cost && x.qty && x.price) || x.noBuyRate; });
     };
     const priced = function (list) { return list.filter(function (x) { return x.holding && x.id && x.current !== null; }); };
     if (!needsFix(invs) && priced(invs).length === 0) return invs;
     const hist = lastHistoryPrices_(ss);
     const changedIn = function (list) {
-      return priced(list).filter(function (x) { return hist[x.id] === undefined || Math.abs(hist[x.id] - x.current) > 1e-9; });
+      return priced(list).filter(function (x) { return hist[x.id] === undefined || Math.abs(hist[x.id] - x.rawCurrent) > 1e-6; });
     };
     if (!needsFix(invs) && changedIn(invs).length === 0) return invs;
     return withScriptLock_(function () {
@@ -276,7 +382,7 @@ function preparePriceHistory_(ss, items, source, date) {
   return { commit: function () {
     writeRowsByHeaders_(sheet, row, items.map(function (it) {
       const qty = it.qty !== undefined ? it.qty : it.inv.qty;
-      return { 'Date': date, 'Inv ID': it.inv.id, 'Asset Name': it.inv.asset, 'Price': it.price,
+      return { 'Date': date, 'Inv ID': it.inv.id, 'Asset Name': it.inv.asset, 'Price': priceToSheet_(it.inv, it.price),
         'Value': roundInv_(qty * lotMult_(it.inv.unit) * it.price), 'Source': source };
     }));
   } };
@@ -296,7 +402,7 @@ function preparePrices_(ss, items, historyItems, source, date) {
   const sheet = ss.getSheetByName(TAB.INVESTMENTS);
   const prices = {};
   const dates = {};
-  items.forEach(function (it) { prices[it.inv.id] = it.price; dates[it.inv.id] = date; });
+  items.forEach(function (it) { prices[it.inv.id] = priceToSheet_(it.inv, it.price); dates[it.inv.id] = date; });
   const steps = [prepareColumnById_(sheet, 'Inv ID', 'Current Price', prices),
     prepareColumnById_(sheet, 'Inv ID', 'Last Price Update', dates), preparePriceHistory_(ss, historyItems, source, date)];
   return { commit: function () { steps.forEach(function (s) { s.commit(); }); } };
@@ -307,6 +413,7 @@ function invCtx_(sync) {
   const ctx = loadCtx_();
   ctx.investments = sync ? syncSheetPrices_(ctx.ss) : loadInvestments_(ctx.ss);
   ctx.now = new Date();
+  ctx.usdRate = usdRateOf_(ctx.ss);
   return ctx;
 }
 
@@ -321,7 +428,7 @@ function knownAssets_(investments) {
     if (!x.asset) return;
     const k = x.asset.toLowerCase();
     map[k] = { name: x.asset, category: x.category || (map[k] && map[k].category) || '', invWallet: x.invWallet || (map[k] && map[k].invWallet) || '',
-      unit: x.unit || (map[k] && map[k].unit) || '',
+      unit: x.unit || (map[k] && map[k].unit) || '', currency: x.currency || 'IDR',
       source: x.source || (map[k] && map[k].source) || '' };
   });
   return Object.keys(map).map(function (k) { return map[k]; });
@@ -351,7 +458,8 @@ function matchAsset_(tokens, assets) {
  * that isn't marked (no harga/total/@) is returned in `bare`.
  */
 function readInvNumbers_(tokens) {
-  const out = { qty: null, qtyUnit: '', price: null, priceSuffix: '', total: null, fee: null, all: false, bare: [], plain: [] };
+  const out = { qty: null, qtyUnit: '', price: null, priceSuffix: '', priceMoney: false, total: null, fee: null, all: false, bare: [], plain: [] };
+  const isMoney = function (s) { return /^rp|(k|rb|ribu|jt|juta)$/.test(s); }; // clearly Rupiah (a USD asset's bare price is dollars)
   const num = function (i) {
     // A number token, joined with a following "rb"/"jt" token ("1.350 rb").
     const t = tokens[i];
@@ -378,6 +486,7 @@ function readInvNumbers_(tokens) {
     m = c.replace(/^@/, '').match(/^(.+)\/(lot|lembar|lbr|share|gr|g|gram|unit|coin|koin)$/);
     if (m && parseInvNumber_(m[1]) !== null) {
       out.price = parseInvNumber_(m[1]);
+      out.priceMoney = isMoney(m[1]);
       out.priceSuffix = INV_UNIT_WORDS[m[2]];
       t.used = true;
       continue;
@@ -393,7 +502,7 @@ function readInvNumbers_(tokens) {
         for (let k = i + 1; k < j; k++) tokens[k].used = true;
         use(j, v.len);
         // "harga 1.350rb/gr" was caught above; a "/unit" written after: "harga 1.350rb per gr"
-        if (marker === 'price') out.price = v.value;
+        if (marker === 'price') { out.price = v.value; out.priceMoney = v.money; }
         else if (marker === 'total') out.total = v.value;
         else out.fee = (out.fee || 0) + v.value;
         i = j + v.len - 1;
@@ -402,7 +511,7 @@ function readInvNumbers_(tokens) {
     }
     if (/^@[\d]/.test(c)) {
       const v = num(i);
-      if (v) { out.price = v.value; use(i, v.len); i += v.len - 1; continue; }
+      if (v) { out.price = v.value; out.priceMoney = v.money; use(i, v.len); i += v.len - 1; continue; }
     }
     const v = num(i);
     if (v) {
@@ -417,6 +526,7 @@ function readInvNumbers_(tokens) {
       // "1.350rb per gr"
       if (next && !next.used && next.clean === 'per' && tokens[i + v.len + 1] && INV_UNIT_WORDS[tokens[i + v.len + 1].clean]) {
         out.price = v.value;
+        out.priceMoney = v.money;
         out.priceSuffix = INV_UNIT_WORDS[tokens[i + v.len + 1].clean];
         use(i, v.len + 2);
         i += v.len + 1;
@@ -434,10 +544,11 @@ function readInvNumbers_(tokens) {
  * Parses "beli …" / "jual …". Returns null when it isn't an investment
  * message (e.g. "beli kopi 20rb"), else { ok: true, kind: 'buy' | 'sell', … }
  * or { ok: false, error }.
- * ctx = { wallets, investments, investmentGroups, now }.
+ * ctx = { wallets, investments, investmentGroups, now, usdRate }.
  */
 function parseInvestment_(text, ctx) {
-  const tokens = tokenize_(normalizeInvText_(text));
+  const usdTyped = hasUsd_(text);
+  const tokens = tokenize_(normalizeInvText_(usdTextToRp_(text, ctx.usdRate)));
   if (tokens.length === 0) return null;
   const first = tokens[0].clean;
   const kind = INV_BUY_WORDS.indexOf(first) !== -1 ? 'buy' : INV_SELL_WORDS.indexOf(first) !== -1 ? 'sell' : '';
@@ -474,6 +585,7 @@ function parseInvestment_(text, ctx) {
     }
   });
   const nums = readInvNumbers_(tokens);
+  if (asset && asset.currency === 'USD') usdPrice_(nums, ctx.usdRate);
   const rest = tokens.filter(function (t) {
     return !t.used && INV_FILLERS.indexOf(t.clean) === -1 && INV_UNIT_WORDS[t.clean] === undefined && t.clean !== '';
   }).map(function (t) { return t.raw.replace(/[,.]$/, ''); });
@@ -494,6 +606,7 @@ function parseInvestment_(text, ctx) {
   const out = {
     ok: true, kind: kind, asset: assetName, assetKnown: !!asset, category: category, invWallet: invWallet, invWalletGiven: !!pickedWallet,
     invWalletChoices: !invWallet && catWallets.length > 1 ? catWallets.map(function (w) { return w.name; }) : null,
+    currency: asset ? asset.currency || 'IDR' : usdTyped ? 'USD' : '', // '' = decided by the wallet (advanceBuy_)
     unit: unitFor_(ctx.wallets, invWallet, asset ? asset.unit : '', nums.qtyUnit),
     qty: nums.qty, qtyUnit: nums.qtyUnit, price: nums.price, priceSuffix: nums.priceSuffix, total: nums.total,
     fee: nums.fee || 0, all: nums.all, bare: nums.bare, plain: nums.plain, platform: platform,
@@ -510,11 +623,26 @@ function parseInvestment_(text, ctx) {
     if (names.length === 1) {
       out.asset = names[0];
       out.unit = held[0].unit;
+      out.currency = held[0].currency || 'IDR';
     } else {
       return { ok: false, error: names.length ? 'inv_which_asset' : 'inv_unknown_asset', asset: assetName, names: names };
     }
   }
   return out;
+}
+
+/** For a USD asset a price without a currency ("harga 140", "@140", "140/lembar") is in dollars → Rupiah. */
+function usdPrice_(nums, rate) {
+  if (nums.price === null || nums.priceMoney || !rate) return;
+  nums.price = roundInv_(nums.price * rate);
+  nums.priceMoney = true;
+}
+
+/** A new asset's currency: "$" typed → USD, else USD when everything already in that wallet is USD. */
+function currencyFor_(d, investments) {
+  if (d.currency) return d.currency;
+  const own = investments.filter(function (x) { return x.invWallet === d.invWallet; });
+  return own.length && own.every(function (x) { return x.currency === 'USD'; }) ? 'USD' : 'IDR';
 }
 
 /**
@@ -603,12 +731,31 @@ function saleGain_(parts, price, fee) {
  * "BBCA 9.800\nemas 1.380rb/gr" → { items: [{ name, rows, unit, price, old }], unknown: [line], bad: [line] }.
  * A name is an asset (all its holding rows) or a category (all its holding rows,
  * same unit). Lot assets: per share ×100 unless "/lot". Nominal: the number is the
- * new total value of that asset.
+ * new total value of that asset. USD assets: the number is in dollars. A line
+ * "USD 18.442" is the new dollar rate (out.usdRate).
  */
 function parseInvUpdate_(text, investments) {
-  const out = { items: [], unknown: [], bad: [] };
+  const out = { items: [], unknown: [], bad: [], usdRate: null };
   const holding = investments.filter(function (x) { return x.holding && x.id; });
   String(text || '').split(/\n|;/).map(function (l) { return l.trim(); }).filter(String).forEach(function (line) {
+    const rateLine = line.match(/^(?:usd|dolar|dollar|kurs(?:\s+usd)?)\s*[:=]?\s*(?:rp\.?\s*)?([\d.,]+)$/i);
+    if (rateLine) {
+      const v = parseInvNumber_(rateLine[1]);
+      if (v >= 1000) out.usdRate = Math.round(v);
+      else out.bad.push(line);
+      return;
+    }
+    // A USD asset: "META 735.99" / "META $735.99" / "META 735.99/lembar" are dollars.
+    const um = line.match(/^(.+?)\s*[:=]?\s+(?:us)?\$?\s*([\d.,]+)(?:\/(?:lembar|lbr|share))?$/i);
+    const usdRows = um ? holding.filter(function (x) { return x.currency === 'USD' && x.asset.toLowerCase() === um[1].trim().toLowerCase(); }) : [];
+    if (usdRows.length) {
+      const v = parseUsd_(um[2]);
+      if (!(v > 0)) { out.bad.push(line); return; }
+      out.items.push({ name: usdRows[0].asset, rows: usdRows, unit: usdRows[0].unit, currency: 'USD', usd: v, price: v * usdRows[0].rate,
+        old: usdRows.map(invPriceNow_).reduce(function (a, b) { return Math.max(a, b); }, 0),
+        qty: usdRows.reduce(function (s, x) { return s + x.qty; }, 0) });
+      return;
+    }
     const tokens = tokenize_(normalizeInvText_(line));
     // The price is the last token(s): "1.380rb/gr", "1.380 rb", "9.800".
     let suffix = '';
@@ -629,6 +776,7 @@ function parseInvUpdate_(text, investments) {
     if (rows.length === 0) rows = holding.filter(function (x) { return x.category.toLowerCase() === key; });
     if (rows.length === 0) { out.unknown.push(name); return; }
     const units = rows.map(function (x) { return x.unit; }).filter(function (u, i, a) { return a.indexOf(u) === i; });
+    if (rows.some(function (x) { return x.currency === 'USD'; })) { out.bad.push(line + ' (US stocks: one line per stock, in dollars)'); return; }
     if (units.length > 1) { out.bad.push(line + ' (mixed units: write the asset names)'); return; }
     const unit = units[0];
     const qty = rows.reduce(function (s, x) { return s + x.qty; }, 0);
@@ -650,7 +798,7 @@ function loadSales_(ss) {
   if (sheet === null) return [];
   return readTableByHeaders_(sheet, 'Inv ID').map(function (r) {
     return { saleId: String(r['sale id'] || '').trim(), invId: String(r['inv id']).trim(), date: dateOrNull_(r['sale date']),
-      qty: Number(r['quantity sold']) || 0, price: Number(r['sale price']) || 0, fee: Number(r['fees']) || 0,
+      qty: Number(r['quantity sold']) || 0, price: (Number(r['sale price']) || 0) * (Number(r['rate']) || 1), fee: Number(r['fees']) || 0,
       link: String(r['link id'] || '').trim(), row: r._row };
   });
 }
@@ -668,7 +816,7 @@ function invSummary_(investments, sales) {
   const assetOf = function (x) {
     const c = cats[x.category] = cats[x.category] || { name: x.category, assets: {} };
     return c.assets[x.asset] = c.assets[x.asset] || { name: x.asset, category: x.category, unit: x.unit, qty: 0, cost: 0, value: 0,
-      boughtCost: 0, soldQty: 0, soldValue: 0, realized: 0, last: null, lastDate: null, wallets: {} };
+      boughtCost: 0, currency: x.currency || 'IDR', usdCost: 0, usdValue: 0, rate: x.rate || 1, soldQty: 0, soldValue: 0, realized: 0, last: null, lastDate: null, wallets: {} };
   };
   investments.forEach(function (x) {
     if (!x.asset) return;
@@ -683,6 +831,7 @@ function invSummary_(investments, sales) {
     w.qty += x.qty;
     w.cost += x.qty * m * x.price;
     a.value += x.qty * m * invPriceNow_(x);
+    if (x.currency === 'USD') { a.usdCost += x.qty * x.price / x.buyRate; a.usdValue += x.qty * invPriceNow_(x) / x.rate; }
     const when = x.lastUpdate || x.date;
     if (a.last === null || (when && (!a.lastDate || when > a.lastDate))) { a.last = invPriceNow_(x); a.lastDate = when; }
   });
@@ -737,7 +886,10 @@ function buildInvText_(investments, filter, hide) {
     lines.push('', '<b>' + escapeHtml_(c.name) + '</b> · ' + money_(Math.round(c.value), hide) + ' · ' + gainText_(c.value - c.cost, c.cost, hide));
     c.assets.forEach(function (a) {
       lines.push('• <b>' + escapeHtml_(a.name) + '</b> · ' + formatQty_(a.qty, a.unit) + ' · ' + money_(Math.round(a.value), hide));
-      lines.push('   ' + (a.unit === 'nominal' ? '' : 'avg ' + per(a.cost, a) + ' → now ' + per(a.value, a) + unit(a) + ' · ') +
+      if (a.currency === 'USD') {
+        lines.push('   avg ' + formatUsd_(a.usdCost / a.qty) + ' → now ' + formatUsd_(a.usdValue / a.qty) + unit(a) + ' · ' +
+          gainText_(a.value - a.cost, a.cost, hide));
+      } else lines.push('   ' + (a.unit === 'nominal' ? '' : 'avg ' + per(a.cost, a) + ' → now ' + per(a.value, a) + unit(a) + ' · ') +
         gainText_(a.value - a.cost, a.cost, hide));
       const ws = Object.keys(a.wallets || {}).filter(function (k) { return a.wallets[k].qty > 1e-9; });
       if (ws.length > 1) {
@@ -749,6 +901,8 @@ function buildInvText_(investments, filter, hide) {
       }
     });
   });
+  const usd = investments.filter(function (x) { return x.holding && x.currency === 'USD'; })[0];
+  if (usd) lines.push('', '💵 $1 = ' + formatRp_(usd.rate));
   if (cats.length > 1) {
     const cost = cats.reduce(function (t, c) { return t + c.cost; }, 0);
     const value = cats.reduce(function (t, c) { return t + c.value; }, 0);
@@ -795,7 +949,7 @@ function maybeStartInvestment_(chatId, text, ctx) {
   if (!/^\s*(beli|buy|invest|investasi|jual|sell|cairkan|redeem)\b/i.test(text)) return false;
   ctx.investments = syncSheetPrices_(ctx.ss);
   const r = parseInvestment_(text, { wallets: ctx.wallets, investments: ctx.investments, investmentGroups: ctx.investmentGroups,
-    now: new Date() });
+    now: new Date(), usdRate: usdRateOf_(ctx.ss) });
   if (r === null) return false;
   if (!r.ok) {
     sendMessage(chatId, invErrorText_(r));
@@ -820,6 +974,7 @@ function beginInvestment_(chatId, r, ctx, msgId) {
   }
   const p = newPending_(chatId, 'inv', d);
   p.msgId = msgId || null;
+  ctx.usdRate = ctx.usdRate || usdRateOf_(ctx.ss);
   if (d.mode === 'buy') advanceBuy_(p, ctx);
   else advanceSell_(p, ctx);
 }
@@ -863,6 +1018,12 @@ function advanceBuy_(p, ctx) {
   // The category's Wallet Type sets the unit (Emas → gr, Saham → lembar); Others: typed, else "unit".
   const asset = knownAssets_(ctx.investments).filter(function (a) { return a.name.toLowerCase() === d.asset.toLowerCase(); })[0];
   d.unit = unitFor_(ctx.wallets, d.invWallet, asset ? asset.unit : '', d.in.qtyUnit) || 'unit';
+  const known = d.currency;
+  d.currency = currencyFor_(d, ctx.investments);
+  if (d.currency === 'USD') {
+    d.unit = 'share'; // US stocks: fractions of a share, no lots
+    if (!known && d.in.price !== null && d.in.price < ctx.usdRate) d.in.price = roundInv_(d.in.price * ctx.usdRate);
+  }
   resolveInvNumbers_(d);
   if (d.tooMany) return finishStep_(p, invErrorText_({ error: 'inv_too_many_numbers' }));
   if (d.qty === null || d.total === null || d.priceStored === null) return askInvNumbers_(p);
@@ -946,9 +1107,10 @@ function buildBuyPreview_(d, ctx) {
   const lines = ['📈 <b>Preview · Buy</b>', escapeHtml_(d.category) + ' · <b>' + escapeHtml_(d.asset) + '</b>' +
     (d.assetKnown ? '' : ' <i>(new asset)</i>')];
   if (d.unit === 'nominal') lines.push('Amount <b>' + formatRp_(d.total) + '</b>');
-  else lines.push(formatQty_(d.qty, d.unit) + ' × ' + formatInvPrice_(d.priceStored, d.unit) + ' = <b>' + formatRp_(d.total) + '</b>');
+  else lines.push(formatQty_(d.qty, d.unit) + ' × ' + formatInvPriceFx_(d.priceStored, d.unit, d.currency, ctx.usdRate) + ' = <b>' + formatRp_(Math.round(d.total)) + '</b>');
+  if (d.currency === 'USD') lines.push('💵 Rate ' + formatRp_(ctx.usdRate) + ' per dollar');
   if (d.fee) lines.push('Fee ' + formatRp_(d.fee) + ' → cost <b>' + formatRp_(cost) + '</b>' +
-    (d.unit === 'nominal' ? '' : ' (' + formatInvPrice_(cost / (d.qty * lotMult_(d.unit)), d.unit) + ')'));
+    (d.unit === 'nominal' ? '' : ' (' + formatInvPriceFx_(cost / (d.qty * lotMult_(d.unit)), d.unit, d.currency, ctx.usdRate) + ')'));
   lines.push('👛 ' + escapeHtml_(d.wallet) + ' → ' + escapeHtml_(d.invWallet) +
     (d.walletHow === 'last' ? ' <i>(last used)</i>' : d.walletHow === 'only' ? ' <i>(your only investment wallet)</i>' : ''));
   if (d.platform) lines.push('🏦 ' + escapeHtml_(d.platform));
@@ -963,7 +1125,7 @@ function buildBuyPreview_(d, ctx) {
   if (prev.length && d.unit !== 'nominal') {
     const last = invPriceNow_(prev[prev.length - 1]);
     if (last && Math.abs(d.priceStored - last) / last > INV_PRICE_JUMP) {
-      warn.push('⚠️ Price is far from the last one (' + formatInvPrice_(last, d.unit) + '). Is that right?');
+      warn.push('⚠️ Price is far from the last one (' + formatInvPriceFx_(last, d.unit, d.currency, ctx.usdRate) + '). Is that right?');
     }
   }
   if (warn.length) lines.push('', warn.join('\n'));
@@ -996,6 +1158,8 @@ function advanceSell_(p, ctx) {
   d.asset = rows[0].asset;
   d.unit = rows[0].unit;
   d.category = rows[0].category;
+  d.currency = rows[0].currency || 'IDR';
+  d.rate = ctx.usdRate;
   d.holders = holders.length;
   const held = roundInv_(rows.reduce(function (s, x) { return s + x.qty; }, 0));
   if (d.qty !== null && !d.lotFixed) {
@@ -1034,11 +1198,11 @@ function advanceSell_(p, ctx) {
     p.awaitText = 'sellprice';
     const last = rows.map(invPriceNow_).reduce(function (a, b) { return Math.max(a, b); }, 0);
     return showStep_(p, invSummaryLine_(d) + '\nSend the <b>total</b> you got (e.g. <code>5jt</code>) or the price per ' +
-      (d.unit === 'lot' ? 'lembar' : unitLabel_(d.unit)) + ' (e.g. <code>' + typedPrice_(last, d.unit) + '/' +
+      (d.unit === 'lot' ? 'lembar' : unitLabel_(d.unit)) + ' (e.g. <code>' + (d.currency === 'USD' ? formatUsd_(last / d.rate) : typedPrice_(last, d.unit)) + '/' +
       (d.unit === 'lot' ? 'lbr' : unitLabel_(d.unit)) + '</code>).',
-      [[btn_(p, 'Last price ' + formatInvPrice_(last, d.unit), 'sp')], cancelRow_(p)]);
+      [[btn_(p, 'Last price ' + formatInvPriceFx_(last, d.unit, d.currency, d.rate), 'sp')], cancelRow_(p)]);
   }
-  d.total = roundInv_(d.qty * m * d.priceStored);
+  d.total = d.currency === 'USD' ? Math.round(d.qty * m * d.priceStored) : roundInv_(d.qty * m * d.priceStored);
   const sources = invSourceWallets_(ctx);
   if (!d.wallet) {
     const last = lastSourceFor_(ctx.investments, d.asset, d.invWallet);
@@ -1073,12 +1237,12 @@ function buildSellPreview_(d, parts, held) {
   const gain = saleGain_(parts, d.priceStored, fee);
   const lines = ['📉 <b>Preview · Sell</b>', escapeHtml_(d.category) + ' · <b>' + escapeHtml_(d.asset) + '</b>'];
   if (d.unit === 'nominal') lines.push('Amount <b>' + formatRp_(d.total) + '</b> of ' + formatRp_(held));
-  else lines.push(formatQty_(d.qty, d.unit) + ' of ' + formatQty_(held, d.unit) + ' × ' + formatInvPrice_(d.priceStored, d.unit) +
+  else lines.push(formatQty_(d.qty, d.unit) + ' of ' + formatQty_(held, d.unit) + ' × ' + formatInvPriceFx_(d.priceStored, d.unit, d.currency, d.rate) +
     ' = <b>' + formatRp_(d.total) + '</b>');
   lines.push((d.picked ? 'From the row you chose:' : 'From (FIFO, oldest first):'));
   parts.forEach(function (x) {
     lines.push('• ' + escapeHtml_(x.inv.id) + ' · ' + (x.inv.date ? formatDate_(x.inv.date) + ' · ' : '') + formatQty_(x.qty, d.unit) +
-      (d.unit === 'nominal' ? '' : ' bought at ' + formatInvPrice_(x.inv.price, d.unit)));
+      (d.unit === 'nominal' ? '' : ' bought at ' + formatInvPriceFx_(x.inv.price, d.unit, d.currency, x.inv.buyRate)));
   });
   if (fee) lines.push('Fee ' + formatRp_(fee));
   lines.push('👛 ' + escapeHtml_(d.invWallet) + ' → ' + escapeHtml_(d.wallet) + ' <b>' + formatRpSigned_(d.total - fee) + '</b>' +
@@ -1161,7 +1325,10 @@ function handleInvText_(p, message) {
     if (date === null) return sendMessage(p.chatId, "I couldn't read that date. Try <code>kemarin</code> or <code>20/09</code>.");
     d.date = date.getTime();
   } else {
-    const nums = readInvNumbers_(tokenize_(normalizeInvText_(text)));
+    const rate = usdRateOf_(openMainSheet_());
+    const nums = readInvNumbers_(tokenize_(normalizeInvText_(usdTextToRp_(text, rate))));
+    if (d.currency === 'USD') usdPrice_(nums, rate);
+    else if (d.mode === 'buy' && !d.assetKnown && hasUsd_(text)) d.currency = 'USD';
     const loose = nums.plain.concat(nums.bare);
     if (nums.qty === null && nums.price === null && nums.total === null && !nums.all && loose.length === 0) {
       return sendMessage(p.chatId, "I couldn't read a number there. Try again, or /cancel.");
@@ -1203,7 +1370,8 @@ function saveBuy_(p, ctx, user) {
   const d = p.d;
   if (isMonthClosed_(ctx.ss, d.date)) return advanceBuy_(p, ctx);
   const loggedBy = user && user.name ? user.name : p.chatId;
-  const cost = roundInv_(d.total + (d.fee || 0));
+  const usd = d.currency === 'USD';
+  const cost = usd ? Math.round(d.total + (d.fee || 0)) : roundInv_(d.total + (d.fee || 0));
   const date = new Date(d.date);
   const saved = withScriptLock_(function () {
     const current = getPending_(p.chatId);
@@ -1217,23 +1385,24 @@ function saveBuy_(p, ctx, user) {
     const invRow = lastDataRow_(invSheet, 'Asset Name') + 1;
     // The purchase price becomes the asset's latest price: its other holding rows get it too.
     const others = ctx.investments.filter(function (x) { return x.asset.toLowerCase() === d.asset.toLowerCase() && x.holding && x.id; });
-    const newRow = { id: invId, asset: d.asset, qty: d.qty, unit: d.unit };
+    const newRow = { id: invId, asset: d.asset, qty: d.qty, unit: d.unit, currency: d.currency, rate: usd ? ctx.usdRate : 1 };
     const prices = d.unit === 'nominal' ? null : preparePrices_(ss,
       others.map(function (x) { return { inv: x, price: d.priceStored }; }),
       others.concat([newRow]).map(function (x) { return { inv: x, price: d.priceStored }; }), 'Manual', midnight_(date));
     // (favKnownColumns_ skips columns an old sheet doesn't have yet, e.g. Investment Wallet before upgradeSheets)
-    writeRowsByHeaders_(invSheet, invRow, [favKnownColumns_(invSheet, {
+    writeRowsByHeaders_(invSheet, invRow, [favKnownColumns_(invSheet, Object.assign(usd ? { 'Currency': 'USD', 'Buy Rate': ctx.usdRate } : {}, {
       'Inv ID': invId, 'Link ID': link, 'Investment Date': midnight_(date), 'Investment Category': d.category,
       'Investment Wallet': d.invWallet,
       'Asset Name': d.asset, 'Platform': d.platform || '', 'Unit': d.unit, 'Quantity': d.qty,
-      'Acquisition Price': roundInv_(cost / (d.qty * lotMult_(d.unit))), 'Acquisition Cost': cost,
-      'Current Price': d.unit === 'nominal' ? 1 : d.priceStored, 'Last Price Update': midnight_(date),
+      'Acquisition Price': priceToSheet_(newRow, roundInv_(cost / (d.qty * lotMult_(d.unit)))), 'Acquisition Cost': cost,
+      'Current Price': d.unit === 'nominal' ? 1 : priceToSheet_(newRow, d.priceStored), 'Last Price Update': midnight_(date),
       'Source Wallet': d.wallet, 'Status': 'Holding'
-    }).values]);
+    })).values]);
     const trx = writeTransaction_(ss, { type: 'Investment Buy', direction: 'Transfer', amount: cost, wallet: d.wallet,
       toWallet: d.invWallet, category: invCategoryName_(ctx, d.category), categoryHow: 'chosen', date: d.date,
       note: 'Buy ' + formatQty_(d.qty, d.unit) + ' ' + d.asset }, loggedBy, link, slot);
     if (prices) prices.commit();
+    paintUsd_(ss, d.currency);
     clearPending_(p.chatId);
     return { invId: invId, trx: trx, link: link };
   });
@@ -1270,7 +1439,7 @@ function saveSell_(p, ctx, user) {
     let saleNo = Number(String(nextId_(salesSheet, 'Sale ID', 'SAL')).replace(/\D/g, ''));
     const saleRows = alloc.parts.map(function (x, i) {
       return { 'Sale ID': 'SAL-' + String(saleNo++).padStart(4, '0'), 'Inv ID': x.inv.id, 'Sale Date': midnight_(date),
-        'Quantity Sold': x.qty, 'Sale Price': d.priceStored, 'Fees': i === 0 ? fee : 0, 'To Wallet': d.wallet, 'Link ID': link };
+        'Quantity Sold': x.qty, 'Sale Price': priceToSheet_(x.inv, d.priceStored), 'Rate': x.inv.currency === 'USD' ? x.inv.rate : '', 'Fees': i === 0 ? fee : 0, 'To Wallet': d.wallet, 'Link ID': link };
     });
     const kept = favKnownColumns_(salesSheet, saleRows[0]); // an old sheet without "Link ID" still works
     const invSheet = ss.getSheetByName(TAB.INVESTMENTS);
@@ -1282,7 +1451,8 @@ function saveSell_(p, ctx, user) {
       statuses[x.inv.id] = left > 1e-9 ? 'Partially Sold' : 'Sold';
     });
     // Every read first (rows, IDs, columns), then the writes.
-    const after = rows.map(function (x) { return { id: x.id, asset: x.asset, unit: x.unit, qty: qtys[x.id] !== undefined ? qtys[x.id] : x.qty }; })
+    const after = rows.map(function (x) { return { id: x.id, asset: x.asset, unit: x.unit, currency: x.currency, rate: x.rate,
+      qty: qtys[x.id] !== undefined ? qtys[x.id] : x.qty }; })
       .filter(function (x) { return x.qty > 1e-9; }).map(function (x) { return { inv: x, price: d.priceStored }; });
     const steps = [prepareColumnById_(invSheet, 'Inv ID', 'Quantity', qtys), prepareColumnById_(invSheet, 'Inv ID', 'Status', statuses)];
     if (d.unit !== 'nominal') steps.push(preparePrices_(ss, after, after, 'Manual', midnight_(date)));
@@ -1295,6 +1465,7 @@ function saveSell_(p, ctx, user) {
       wallet: d.invWallet, toWallet: d.wallet, category: invCategoryName_(ctx, d.category), categoryHow: 'chosen', date: d.date,
       note: 'Sell ' + formatQty_(d.qty, d.unit) + ' ' + d.asset }, loggedBy, link, slot);
     steps.forEach(function (s) { s.commit(); });
+    paintUsd_(ss, d.currency);
     clearPending_(p.chatId);
     return { trx: trx, link: link, sales: saleRows.map(function (r) { return r['Sale ID']; }), gain: saleGain_(alloc.parts, d.priceStored, fee) };
   });
@@ -1331,18 +1502,21 @@ function startInvUpdate_(chatId, text) {
       (ctx.investments.some(function (x) { return x.holding; }) ? '' : '\n(You hold nothing yet.)'));
   }
   const r = parseInvUpdate_(text, ctx.investments);
-  if (r.items.length === 0 && r.unknown.length === 0) {
+  if (r.items.length === 0 && r.unknown.length === 0 && r.usdRate === null) {
     return sendMessage(chatId, invErrorText_({ error: 'inv_update_usage', bad: r.bad }));
   }
   const p = newPending_(chatId, 'inv', { mode: 'update', bulk: text.split(/\n|;/).filter(function (l) { return l.trim(); }).length > 1,
     items: r.items.map(function (it) { return { name: it.name, ids: it.rows.map(function (x) { return x.id; }), unit: it.unit, price: it.price,
-      old: it.old, qty: it.qty }; }) });
+      old: it.old, qty: it.qty, usd: it.usd }; }), usdRate: r.usdRate });
   const lines = ['📈 <b>Price update</b>'];
+  if (r.usdRate !== null) lines.push('• 💵 <b>$1</b>: ' + formatRp_(ctx.usdRate) + ' → <b>' + formatRp_(r.usdRate) + '</b>' +
+    (Math.abs(r.usdRate - ctx.usdRate) / ctx.usdRate > INV_PRICE_JUMP ? ' ⚠️ big change' : ''));
   r.items.forEach(function (it) {
     const change = it.old ? (it.price - it.old) / it.old : 0;
     lines.push('• <b>' + escapeHtml_(it.name) + '</b>' + (it.rows.length > 1 ? ' (' + it.rows.length + ' rows)' : '') + ': ' +
       (it.unit === 'nominal' ? formatRp_(it.old * it.qty) + ' → ' + formatRp_(it.price * it.qty)
-        : formatInvPrice_(it.old, it.unit) + ' → <b>' + formatInvPrice_(it.price, it.unit) + '</b>') +
+        : it.currency === 'USD' ? formatUsd_(it.old / it.rows[0].rate) + ' → <b>' + formatUsd_(it.usd) + '</b>'
+          : formatInvPrice_(it.old, it.unit) + ' → <b>' + formatInvPrice_(it.price, it.unit) + '</b>') +
       ' (' + (change >= 0 ? '+' : '') + formatNumId_(change * 100, 1) + '%)' +
       (Math.abs(change) > INV_PRICE_JUMP ? ' ⚠️ big change' : ''));
   });
@@ -1350,7 +1524,7 @@ function startInvUpdate_(chatId, text) {
   const rows = [];
   if (r.unknown.length) {
     lines.push('', '❓ Not found: <b>' + escapeHtml_(r.unknown.join(', ')) + '</b>');
-    if (r.items.length) rows.push([btn_(p, '✅ Skip those, save the rest', 'y'), btn_(p, '✏️ Correct it', 'fix')]);
+    if (r.items.length || r.usdRate !== null) rows.push([btn_(p, '✅ Skip those, save the rest', 'y'), btn_(p, '✏️ Correct it', 'fix')]);
     else rows.push([btn_(p, '✏️ Correct it', 'fix')]);
   } else {
     rows.push([btn_(p, '✅ Save', 'y'), btn_(p, '❌ Cancel', 'n')]);
@@ -1365,27 +1539,35 @@ function saveInvUpdate_(p, ctx) {
   const today = midnight_(new Date());
   let count = 0;
   withScriptLock_(function () {
+    if (d.usdRate) { // first, so the dollar prices below use the new rate
+      if (!setSettingValue_(ctx.ss, SETTING.USD_RATE, String(d.usdRate))) throw new Error('Settings → USD Rate is missing: run upgradeSheets.');
+      SpreadsheetApp.flush();
+    }
     const byId = {};
     loadInvestments_(ctx.ss).forEach(function (x) { byId[x.id] = x; });
     const items = [];
     d.items.forEach(function (it) {
-      it.ids.forEach(function (id) { if (byId[id] && byId[id].holding) items.push({ inv: byId[id], price: it.price }); });
+      it.ids.forEach(function (id) { if (byId[id] && byId[id].holding) items.push({ inv: byId[id], price: it.usd ? it.usd * byId[id].rate : it.price }); });
     });
-    applyPrices_(ctx.ss, items, d.bulk ? 'Bulk' : 'Manual', today);
+    if (items.length) applyPrices_(ctx.ss, items, d.bulk ? 'Bulk' : 'Manual', today);
+    paintUsd_(ctx.ss, items.some(function (it) { return it.inv.currency === 'USD'; }) ? 'USD' : '');
     count = items.length;
   });
-  finishStep_(p, '✅ Updated ' + d.items.length + ' asset' + (d.items.length === 1 ? '' : 's') + ' (' + count + ' row' + (count === 1 ? '' : 's') +
+  if (d.usdRate) clearConfigCache();
+  finishStep_(p, (d.usdRate ? '💵 $1 = ' + formatRp_(d.usdRate) + '. ' : '') + '✅ Updated ' + d.items.length + ' asset' + (d.items.length === 1 ? '' : 's') + ' (' + count + ' row' + (count === 1 ? '' : 's') +
     '). Saved to Price_History. /inv shows the new values.');
 }
 
 /** "BBCA 9.800" lines for every held asset (latest price), for copying. */
 function priceTemplateLines_(investments) {
+  const usd = investments.filter(function (x) { return x.holding && x.currency === 'USD'; })[0];
   return invSummary_(investments, []).reduce(function (lines, c) {
     return lines.concat(c.assets.filter(function (a) { return a.qty > 1e-9; }).map(function (a) {
+      if (a.currency === 'USD') return escapeHtml_(a.name) + ' $' + (a.usdValue / a.qty).toFixed(2);
       return escapeHtml_(a.name) + ' ' + (a.unit === 'nominal' ? formatNumId_(Math.round(a.value), 0) : typedPrice_(a.last, a.unit) +
         (a.unit === 'lot' || a.unit === 'share' ? '' : '/' + unitLabel_(a.unit)));
     }));
-  }, []);
+  }, usd ? ['USD ' + formatNumId_(usd.rate, 0)] : []);
 }
 
 // ---------------------------------------------------------------------------

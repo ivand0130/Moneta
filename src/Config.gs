@@ -65,6 +65,7 @@ const LISTS = {
   TERMS: ['Short', 'Long'],
   DEBT_STATUSES: ['Open', 'Partial', 'Paid', 'Converted'],
   INV_STATUSES: ['Holding', 'Partially Sold', 'Sold'],
+  CURRENCIES: ['IDR', 'USD'], // of an investment's prices; totals are always Rupiah
   UNITS: ['lot', 'share', 'gram', 'unit', 'coin', 'nominal'],
   FAV_TYPES: ['Income', 'Expense', 'Transfer'],
   VALUE_TYPES: ['Fixed', 'Variable'],
@@ -99,6 +100,7 @@ const SETTING = {
   WEEKLY_REMINDER_DAY: 'Weekly Reminder Day',
   MONTHLY_REMINDER_DATE: 'Monthly Reminder Date',
   DEBT_DAYS_BEFORE_DUE: 'Debt Reminder Days Before Due',
+  USD_RATE: 'USD Rate',
   PRICE_REMINDER_TIME: 'Price Update Reminder Time',
   CLOSING_REMINDER_TIME: 'Closing Reminder Time'
 };
@@ -131,6 +133,7 @@ const SETTING_ROWS = [
   [SETTING.DAILY_REMINDER_TIME, '08:00', 'Hour of the morning reminders: hutang/piutang and scheduled favorites (HH:MM, whole hours).'],
   [SETTING.WEEKLY_REMINDER_DAY, 'Monday', 'Day for the weekly summary reminder.'],
   [SETTING.MONTHLY_REMINDER_DATE, '1', 'Day of month for the monthly reminder.'],
+  [SETTING.USD_RATE, '18442', 'Rupiah per 1 US dollar, for investments with Currency = USD. Change it here or with /inv update USD 18.442.'],
   [SETTING.PRICE_REMINDER_TIME, '12:00', 'Last day of the month: reminder to update investment prices.'],
   [SETTING.CLOSING_REMINDER_TIME, '18:00', 'Last day of the month: reminder to close the month.'],
   [SETTING.DEBT_DAYS_BEFORE_DUE, '3', 'Start reminding this many days before a due date.'],

@@ -395,6 +395,17 @@ Decisions made in Phase 4 (owner):
   price update applies to all rows of that asset, after confirmation
 - Every update is saved to the Price History tab
 
+### US stocks in dollars (owner's request, 2026-12-26)
+- Investment_Details has Currency (empty/IDR or USD) and Buy Rate. For a USD
+  row Acquisition Price and Current Price are in dollars; cost, value and
+  gain are always Rupiah. Investment_Sales has Rate (the rate when sold)
+- One rate for all: Settings → "USD Rate", also changed with
+  "/inv update USD 18.442"
+- "$700/lembar" works in beli/jual/update. For an asset already in USD a
+  price without "$" is dollars too; a total without "$" stays Rupiah
+- US stocks are counted in shares (fractions allowed), never lots
+- /inv shows the dollar average and current price, and the Rupiah value
+
 ### Selling
 - Full or partial sale: "jual BBCA 5 lot harga 10.200 ke BCA"
 - The bot shows: quantity sold, proceeds, fees, realized gain/loss, and the

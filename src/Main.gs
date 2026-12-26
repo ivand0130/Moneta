@@ -305,6 +305,7 @@ function buildHelpText_() {
     '• <code>beli BBCA 2 lot 9.800/lembar dari IPOT fee 3rb</code> (saved as 200 lembar) · <code>beli BTC 0,01 coin 15jt/coin</code> · <code>beli RDPU X 150,5 unit @1.520 via Bibit</code>',
     '• <code>jual BBCA 1 lot harga 10.200 ke BCA</code> (oldest purchase first) · <code>jual semua emas 1.4jt/gr</code> · /inv sell · the unit comes from the Wallet Type (Emas = gr, Saham = lembar, Others = as typed)',
     '• <code>/inv update BBCA 9.800</code>, or <code>/inv update</code> + one asset per line · /inv · <code>/inv emas</code>',
+    '• US stocks in dollars: <code>beli META 0,5 lembar $700/lembar</code> · <code>/inv update META 735.99</code> · dollar rate: <code>/inv update USD 18.442</code>',
     '',
     '📸 <b>Bill photos</b>',
     '• Send a photo of a receipt → expense preview (total, merchant, date). Caption adds details: <code>BCA #food</code>, <code>120rb</code>',

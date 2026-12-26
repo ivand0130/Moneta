@@ -1049,6 +1049,95 @@ function testInvReport() {
   console.log((pass === 15 ? 'PASS' : 'FAIL') + ': testInvReport ' + pass + '/15');
 }
 
+/** US stocks: dollar prices in, Rupiah totals out (no sheet needed). */
+function testInvUsd() {
+  const ctx = invTestCtx_();
+  const rate = 18000;
+  ctx.usdRate = rate;
+  let pass = 0;
+  let count = 0;
+  const t = function (name, actual, expected) { count++; if (checkCase_(name, { v: actual }, { v: expected })) pass++; };
+  t('dollar numbers', ['735.99', '$735.99', '1,444.50', '140,86', '1.444,50', '140', 'US$5', 'abc'].map(parseUsd_),
+    [735.99, 735.99, 1444.5, 140.86, 1444.5, 140, 5, null]);
+  t('dollars in a text → Rupiah', usdTextToRp_('beli META 0,5 lembar $700/lembar', rate), 'beli META 0,5 lembar rp12600000.0000/lembar');
+  t('no dollars → unchanged', usdTextToRp_('beli BBCA 2 lot 9.800', rate), 'beli BBCA 2 lot 9.800');
+  t('format', [formatUsd_(1444.5), formatInvPriceFx_(140 * rate, 'share', 'USD', rate), formatInvPriceFx_(9800, 'lot', 'IDR', 1)],
+    ['$1,444.50', '$140.00/lembar (Rp2.520.000)', 'Rp9.800/lembar']);
+
+  // A sheet row: dollar prices + Buy Rate → Rupiah in the code
+  const sheetRow = { 'inv id': 'INV-0009', 'asset name': 'META', 'investment category': 'US Stocks', 'investment wallet': 'Ajaib US',
+    'unit': 'share', 'currency': 'USD', 'buy rate': 16000, 'quantity': 0.5, 'acquisition price': 600, 'acquisition cost': 4800000,
+    'current price': 700, 'status': 'Holding', _row: 9 };
+  const meta = invFromRow_(sheetRow, rate);
+  t('row → Rupiah prices', [meta.price, meta.current, meta.rawCurrent, meta.unit, priceToSheet_(meta, meta.current)],
+    [600 * 16000, 700 * rate, 700, 'share', 700]);
+  const noRate = invFromRow_(Object.assign({}, sheetRow, { 'buy rate': '' }), rate);
+  t('no Buy Rate → today\'s rate, to be filled in', [noRate.price, noRate.noBuyRate], [600 * rate, true]);
+  t('a Rupiah row is untouched', [invFromRow_({ 'asset name': 'BBCA', 'unit': 'lot', 'quantity': 1, 'acquisition price': 9500, 'current price': '' }, rate)]
+    .map(function (x) { return [x.price, x.current, x.currency, x.noBuyRate]; }), [[9500, null, 'IDR', false]]);
+  ctx.investments.push(meta);
+  ctx.wallets.push({ name: 'Ajaib US', group: 'Investment', type: 'Investment', kind: 'Saham', invCategory: 'US Stocks', active: true });
+
+  // Buying more: a price without a currency is dollars, a total without one is Rupiah
+  const buy = function (text) {
+    const r = parseInvestment_(text, ctx);
+    if (!r || !r.ok) return r;
+    const d = Object.assign({}, r, { unit: 'share', in: { qty: r.qty, qtyUnit: r.qtyUnit, price: r.price, priceSuffix: r.priceSuffix, total: r.total,
+      bare: r.bare, plain: r.plain } });
+    resolveInvNumbers_(d);
+    return [r.currency, d.qty, d.priceStored, d.total];
+  };
+  const half = ['USD', 0.5, 700 * rate, 350 * rate];
+  t('beli META $700/lembar', buy('beli META 0,5 lembar $700/lembar'), half);
+  t('beli META @700', buy('beli META 0,5 lembar @700'), half);
+  t('beli META 700/lembar', buy('beli META 0,5 lembar 700/lembar'), half);
+  t('beli META total $350', buy('beli META 0,5 lembar total $350'), half);
+  t('beli META with a Rupiah total', buy('beli META 0,5 lembar 6.300rb'), half);
+  t('beli META with a Rupiah price', buy('beli META 0,5 lembar harga 12.600rb'), half);
+  t('a new asset with $ is USD', buy('beli NVDA 2 lembar $100/lembar'), ['USD', 2, 100 * rate, 200 * rate]);
+  t('a new asset in a USD-only wallet', [currencyFor_({ currency: '', invWallet: 'Ajaib US' }, ctx.investments),
+    currencyFor_({ currency: '', invWallet: 'Saham' }, ctx.investments)], ['USD', 'IDR']);
+  t('BBCA stays Rupiah', parseInvestment_('beli BBCA 1 lot 9.800/lbr', ctx).currency, 'IDR');
+  const sell = parseInvestment_('jual META 0,2 lembar harga 750 ke BCA', ctx);
+  t('jual META harga 750', [sell.currency, sell.qty, sell.price], ['USD', 0.2, 750 * rate]);
+  t('realized gain uses the buy rate', saleGain_([{ inv: meta, qty: 0.5 }], 700 * rate, 0), 0.5 * (700 * rate - 600 * 16000));
+
+  // /inv update and /inv
+  const up = parseInvUpdate_('USD 18.500\nMETA $735.99\nBBCA 10.200', ctx.investments);
+  t('update: rate, dollars and Rupiah together', [up.usdRate, up.items.map(function (i) { return [i.name, i.usd || i.price]; }), up.bad],
+    [18500, [['META', 735.99], ['BBCA', 10200]], []]);
+  t('update without the $', parseInvUpdate_('META 735.99', ctx.investments).items[0].usd, 735.99);
+  const text = buildInvText_(ctx.investments, 'META', false).text;
+  t('/inv shows dollars and the Rupiah value', [text.indexOf('avg $600.00 → now $700.00/lembar') !== -1, text.indexOf('Rp6.300.000') !== -1,
+    text.indexOf('$1 = Rp18.000') !== -1], [true, true, true]);
+  t('price lines to copy', priceTemplateLines_(ctx.investments).filter(function (l) { return /USD|META/.test(l); }), ['USD 18.000', 'META $700.00']);
+  console.log((pass === count ? 'PASS' : 'FAIL') + ': testInvUsd ' + pass + '/' + count);
+}
+
+/** The import file check: rows, wallets, categories, dates and balances (made-up data, no sheet needed). */
+function testImport() {
+  let pass = 0;
+  let count = 0;
+  const t = function (name, actual, expected) { count++; if (checkCase_(name, { v: actual }, { v: expected })) pass++; };
+  const columns = ['Trx ID', 'Date', 'Type', 'Amount', 'Direction', 'Category', 'Wallet', 'To Wallet'];
+  const make = function () {
+    return { version: 1, start: '2026-12-01', categories: [{ 'Category': 'Food', 'Type': 'Expense' }],
+      history: { columns: columns, wallets: [{ 'Wallet': 'A', 'Wallet Type': 'Cash', 'Opening Balance': 0 }], balances: { A: 70 },
+        trx: [['TRX-0001', '2026-11-01', 'Adjustment', 100, 'In', '', 'A', ''], ['TRX-0002', '2026-11-30', 'Expense', 30, 'Out', 'Food', 'A', '']] },
+      main: { columns: columns, wallets: [{ 'Wallet': 'A', 'Wallet Type': 'Cash', 'Opening Balance': 70 }, { 'Wallet': 'B', 'Wallet Type': 'Cash', 'Opening Balance': 0 }],
+        balances: { A: 50, B: 20 }, trx: [['TRX-0003', '2026-12-01', 'Transfer', 20, 'Transfer', '', 'A', 'B']] } };
+  };
+  const change = function (fn) { const d = make(); fn(d); return importProblems_(d).length; };
+  t('a good file', importProblems_(make()), []);
+  t('wrong balance', change(function (d) { d.main.balances.B = 21; }), 1);
+  t('unknown wallet', change(function (d) { d.main.trx[0][7] = 'C'; }) > 0, true);
+  t('unknown category', change(function (d) { d.history.trx[1][5] = 'Fod'; }), 1);
+  t('a date in the wrong part', change(function (d) { d.history.trx[1][1] = '2026-12-01'; }), 1);
+  t('an unreadable date', change(function (d) { d.history.trx[1][1] = '30/11/2026'; }), 1);
+  t('not an import file', importProblems_({}).length, 1);
+  console.log((pass === count ? 'PASS' : 'FAIL') + ': testImport ' + pass + '/' + count);
+}
+
 /** Bill photo logic: reading Gemini's answer, routing, receipts, split-bill helpers (no sheet or AI needed). */
 function testOcr() {
   const ctx = testCtx_();

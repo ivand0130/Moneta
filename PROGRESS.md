@@ -7,6 +7,24 @@ Phase 9 — Final review (next).
 Phase 8, 7, 6, 5, 4, 3, 2B, 2, 1, 0 — DONE (Phase 8 approved by the owner 2026-11-09).
 Next: Phase 9 — Final review.
 
+## 2026-12-26: US dollars + Money Lover import (before Phase 9)
+Built and tested in Node with a fake Google Sheets; NOT yet run on the real
+sheet by the owner:
+- US stocks in dollars (SPEC 8): columns Currency + Buy Rate
+  (Investment_Details) and Rate (Investment_Sales), setting USD Rate. The
+  code converts to Rupiah when reading (invFromRow_, loadSales_), so
+  reports, closing and net worth needed no change. Tests: testInvUsd
+- Import.gs: importCheck / importRun / importUndo. Old months go to ONE
+  "MonetaBot History" spreadsheet; each gets a Closed Monthly Report row
+  linking to it, so /report works for them. The current month and all
+  openings go to a new main sheet. Balances are compared before the bot
+  switches; the old main sheet is never touched. Tests: testImport
+- Fixed: whole numbers ending in zeros lost them in the price reminder for
+  nominal assets (5.000.000 → "5")
+To do on the real sheet: clasp push, upgradeSheets, importCheck, importRun,
+new deployment version. Waiting for the owner: budgets and the last category
+names. Old months have no portfolio value or net worth (never recorded).
+
 ## Deferred (agreed, must be picked up later — do not drop)
 (none open. The AI parsing fallback was built in Phase 3.)
 

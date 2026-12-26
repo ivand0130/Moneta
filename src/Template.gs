@@ -13,6 +13,7 @@
 
 const FMT = {
   RP: '"Rp"#,##0',
+  USD: '[$$-409]#,##0.00',
   DATE: 'yyyy-mm-dd',
   DATETIME: 'yyyy-mm-dd hh:mm',
   PCT: '0.00%',
@@ -194,6 +195,9 @@ function getSchema_() {
       { h: 'Asset Name', w: 140 },
       { h: 'Platform' },
       { h: 'Unit', list: LISTS.UNITS, w: 80 },
+      // USD = the two price columns are in dollars; cost, value and gain are always Rupiah (Settings → USD Rate).
+      { h: 'Currency', list: LISTS.CURRENCIES, w: 80 },
+      { h: 'Buy Rate', fmt: FMT.RP, w: 90 }, // Rupiah per dollar when bought (USD rows only)
       { h: 'Quantity', w: 90 },
       { h: 'Acquisition Price', fmt: FMT.RP },
       { h: 'Acquisition Cost', fmt: FMT.RP },
@@ -239,17 +243,18 @@ function getSchema_() {
       { h: 'Sale Date', fmt: FMT.DATE },
       { h: 'Quantity Sold' },
       { h: 'Sale Price', fmt: FMT.RP },
+      { h: 'Rate', fmt: FMT.RP, w: 90 }, // Rupiah per dollar when sold (USD assets only; empty = Rupiah price)
       { h: 'Proceeds', fmt: FMT.RP, formula: function (r) {
         const S = T.SALES;
         return 'ARRAYFORMULA(IF(' + r(S, 'Quantity Sold') + '="",,' + r(S, 'Quantity Sold') + '*' + saleLotMult_(r) + '*' +
-          r(S, 'Sale Price') + '))';
+          r(S, 'Sale Price') + '*' + saleRateOf_(r) + '))';
       } },
       { h: 'Fees', fmt: FMT.RP },
       { h: 'Realized Gain', fmt: FMT.RP, formula: function (r) {
         // proceeds − fees − quantity × acquisition price of the purchase row (×100 for lots)
         const S = T.SALES, I = T.INVESTMENTS, q = r(S, 'Quantity Sold') + '*' + saleLotMult_(r);
-        return 'ARRAYFORMULA(IF(' + r(S, 'Quantity Sold') + '="",,IFERROR(' + q + '*' + r(S, 'Sale Price') + '-' + r(S, 'Fees') +
-          '-' + q + '*VLOOKUP(' + r(S, 'Inv ID') + ',{' + r(I, 'Inv ID') + ',' + r(I, 'Acquisition Price') +
+        return 'ARRAYFORMULA(IF(' + r(S, 'Quantity Sold') + '="",,IFERROR(' + q + '*' + r(S, 'Sale Price') + '*' + saleRateOf_(r) + '-' + r(S, 'Fees') +
+          '-' + q + '*VLOOKUP(' + r(S, 'Inv ID') + ',{' + r(I, 'Inv ID') + ',' + r(I, 'Acquisition Price') + '*' + buyRateOf_(r) +
           '},2,FALSE),"Check Inv ID")))';
       } },
       { h: 'To Wallet', ref: [T.WALLETS, 'Wallet'] },
@@ -386,10 +391,28 @@ function lotMultOf_(r) {
 function valueOf_(r) {
   const I = TAB.INVESTMENTS;
   return r(I, 'Quantity') + '*' + lotMultOf_(r) + '*IF(' + r(I, 'Current Price') + '="",' + r(I, 'Acquisition Price') + ',' +
-    r(I, 'Current Price') + ')';
+    r(I, 'Current Price') + ')*' + usdNowOf_(r);
 }
 function costOf_(r) {
-  return r(TAB.INVESTMENTS, 'Quantity') + '*' + lotMultOf_(r) + '*' + r(TAB.INVESTMENTS, 'Acquisition Price');
+  return r(TAB.INVESTMENTS, 'Quantity') + '*' + lotMultOf_(r) + '*' + r(TAB.INVESTMENTS, 'Acquisition Price') + '*' + buyRateOf_(r);
+}
+/** Settings → USD Rate as a number (0 when missing). */
+function usdRateFormula_(r) {
+  const v = 'VLOOKUP("' + SETTING.USD_RATE + '",{' + r(TAB.SETTINGS, 'Setting') + ',' + r(TAB.SETTINGS, 'Value') + '},2,FALSE)';
+  return 'IFERROR(IF(ISNUMBER(' + v + '),ROUND(' + v + '),VALUE(REGEXREPLACE(' + v + '&"","[^0-9]",""))),0)';
+}
+/** Rupiah per price unit today: the USD rate for USD rows, else 1. */
+function usdNowOf_(r) {
+  return 'IF(' + r(TAB.INVESTMENTS, 'Currency') + '="USD",' + usdRateFormula_(r) + ',1)';
+}
+/** Rupiah per price unit when bought: Buy Rate (today's rate if empty) for USD rows, else 1. */
+function buyRateOf_(r) {
+  const I = TAB.INVESTMENTS;
+  return 'IF(' + r(I, 'Currency') + '="USD",IF(' + r(I, 'Buy Rate') + '="",' + usdRateFormula_(r) + ',' + r(I, 'Buy Rate') + '),1)';
+}
+/** Investment_Sales: Rate of a USD sale, else 1. */
+function saleRateOf_(r) {
+  return 'IF(' + r(TAB.SALES, 'Rate') + '="",1,' + r(TAB.SALES, 'Rate') + ')';
 }
 
 /** Investment_Sales: ×100 when the purchase row (by Inv ID) is a lot row. */
@@ -916,6 +939,7 @@ function convertStockRows_(ss) {
     const q = num(r['quantity']);
     const p = num(r['acquisition price']);
     const cost = num(r['acquisition cost']);
+    if (/^usd$/i.test(String(r['currency'] || '').trim())) return; // US stocks stay in shares
     if (/^(share|shares|lembar|lbr)$/.test(unit)) toLots.push(r);
     else if (/^lots?$/.test(unit) && q > 0 && p > 0 && Math.abs(cost - q * p) < Math.abs(cost - q * 100 * p)) perLot.push(r);
   });

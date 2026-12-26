@@ -19,11 +19,13 @@ sheet by the owner:
   linking to it, so /report works for them. The current month and all
   openings go to a new main sheet. Balances are compared before the bot
   switches; the old main sheet is never touched. Tests: testImport
+  Categories, budgets, keywords, settings and users are copied from the
+  main sheet in use (the owner typed budgets there, 2026-12-26)
 - Fixed: whole numbers ending in zeros lost them in the price reminder for
   nominal assets (5.000.000 → "5")
 To do on the real sheet: clasp push, upgradeSheets, importCheck, importRun,
-new deployment version. Waiting for the owner: budgets and the last category
-names. Old months have no portfolio value or net worth (never recorded).
+new deployment version. Waiting for the owner: the category names in the
+main sheet, to match the imported rows to them. Old months have no portfolio value or net worth (never recorded).
 
 ## Deferred (agreed, must be picked up later — do not drop)
 (none open. The AI parsing fallback was built in Phase 3.)

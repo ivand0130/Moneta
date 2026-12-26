@@ -10,6 +10,8 @@
  *                    "MonetaBot History"  every old month, in Moneta's format
  *                    "MonetaBot Main …"   wallets, piutang, investments and
  *                                         the current month
+ *                  Settings, users, categories and budgets are copied from
+ *                  the sheet in use.
  *                  checks every balance, and only then switches the bot over.
  *                  If it stops halfway (6-minute limit), run it again.
  *   importUndo()   switches the bot back to the sheet from before.
@@ -29,6 +31,12 @@ function importCheck() {
   const data = importData_();
   const problems = importProblems_(data).concat(importSheetProblems_());
   importSummary_(data).forEach(function (l) { console.log(l); });
+  if (openMainSheet_() !== null) {
+    console.log('Your categories are kept: ' + loadCategories_(openMainSheet_()).map(function (c) {
+      return c.name + (c.budget ? ' (budget ' + formatRp_(c.budget) + ')' : '');
+    }).join(', '));
+    console.log('Categories that will be added: ' + (importNewCategories_(data, openMainSheet_()).map(function (c) { return c['Category']; }).join(', ') || 'none'));
+  }
   problems.forEach(function (p) { console.log('PROBLEM: ' + p); });
   console.log(problems.length ? 'FAIL: fix the problems above first. Nothing was changed.'
     : 'PASS: the file is fine. Next: run importRun. Nothing was changed yet.');
@@ -228,12 +236,16 @@ function fillImport_(ss, part, data, old) {
   importClear_(settings, ['investment categories']);
   writeRowsByHeaders_(settings, 2, data.investmentCategories.map(function (c) { return { 'Investment Categories': c }; }));
 
-  // Categories: the template's; the file lists every category it uses (existing ones keep their keywords) and budgets
+  // Categories: yours from the sheet in use (budgets, keywords, default wallets), then the file's names that are missing.
+  // History gets no budgets: old months would otherwise be compared with today's budgets in /report.
   const cats = ss.getSheetByName(TAB.CATEGORIES);
-  const have = {};
-  readTableByHeaders_(cats, 'Category').forEach(function (r) { have[String(r['category']).trim().toLowerCase()] = r._row; });
-  let next = lastDataRow_(cats, 'Category') + 1;
-  data.categories.forEach(function (c) { writeRowsByHeaders_(cats, have[c['Category'].toLowerCase()] || next++, [c]); });
+  const walletNames = part.wallets.map(function (w) { return w['Wallet']; });
+  const mine = readTableByHeaders_(old.getSheetByName(TAB.CATEGORIES), 'Category').map(function (r) {
+    return { 'Category': String(r['category']).trim(), 'Type': r['type'], 'Monthly Budget': part === data.main ? r['monthly budget'] : '',
+      'Keywords': r['keywords'], 'Default Wallet': walletNames.indexOf(String(r['default wallet']).trim()) === -1 ? '' : r['default wallet'] };
+  });
+  importClear_(cats);
+  writeRowsByHeaders_(cats, 2, mine.concat(importNewCategories_(data, old)));
 
   const wallets = ss.getSheetByName(TAB.WALLETS);
   importClear_(wallets);
@@ -247,6 +259,12 @@ function fillImport_(ss, part, data, old) {
   put(TAB.INVESTMENTS, part.investments);
   put(TAB.PRICES, part.prices);
   SpreadsheetApp.flush();
+}
+
+/** Categories of the file that the sheet in use doesn't have yet (names compared without upper/lower case). */
+function importNewCategories_(data, old) {
+  const have = readTableByHeaders_(old.getSheetByName(TAB.CATEGORIES), 'Category').map(function (r) { return String(r['category']).trim().toLowerCase(); });
+  return data.categories.filter(function (c) { return have.indexOf(c['Category'].toLowerCase()) === -1; });
 }
 
 /** Chosen columns of a table as shown in the sheet (so a password like 0000 stays 0000). */

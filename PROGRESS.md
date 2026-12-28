@@ -11,8 +11,10 @@ protection, investment start values in /report and Dashboard "Month Start".
 Next: use the bot; bug reports and changes via the prompts in PHASES.md.
 
 ## 2026-12-26: US dollars + Money Lover import
-Built and tested in Node with a fake Google Sheets; NOT yet run on the real
-sheet by the owner:
+DONE on the real sheet 2026-12-28: clasp push, upgradeSheets, importCheck and
+importRun all PASS (4309 old rows, 157 rows this month, all balances match).
+The bot now uses "MonetaBot Main 2026-12"; importUndo goes back to
+"MonetaBot Main Final". Still to check: the owner's Telegram test. Built:
 - US stocks in dollars (SPEC 8): columns Currency + Buy Rate
   (Investment_Details) and Rate (Investment_Sales), setting USD Rate. The
   code converts to Rupiah when reading (invFromRow_, loadSales_), so
@@ -32,9 +34,9 @@ import was built on main, which has no Phase 9. Also changed for Phase 9:
 - Closing: the month-end price snapshot of a USD asset keeps the price in
   dollars and the value in Rupiah (it took the dollar price as Rupiah)
 - "@$200" is read as a price, like "$200/lembar"
-To do on the real sheet: clasp push, upgradeSheets, importCheck, importRun,
-new deployment version. The import file matches the owner's own category
-list (no categories added) and has been sent to the owner. Old months have no portfolio value or net worth (never recorded).
+Old months have no portfolio value or net worth (never recorded). The owner's
+categories were first typed in a different sheet than the one in use: always
+read the "The bot uses this sheet now" line of importCheck.
 
 ## Deferred (agreed, must be picked up later — do not drop)
 (none open. The AI parsing fallback was built in Phase 3.)

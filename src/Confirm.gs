@@ -745,7 +745,7 @@ function afterSave_(ss, chatId, entries) {
     const autoDelete = getSettingYes_(SETTING.BUDGET_AUTO_DELETE);
     const text = buildBudgetText_(items) + (autoDelete ? '\n\n🕒 <i>Deleted at the end of the day.</i>' : '');
     const sent = sendMessage(chatId, text);
-    if (autoDelete) scheduleDelete_(chatId, sent.message_id, secondsUntilEndOfDay_());
+    if (autoDelete) scheduleDelete_(chatId, sent.message_id, secondsUntilEndOfDay_(), true);
   } catch (err) {
     logError_('afterSave_', err);
   }
@@ -976,6 +976,11 @@ function handleCallback_(cq) {
   // Reminder buttons work for days, so they aren't tied to the 10-minute pending item.
   if (parts[0] === 'F') return favPromptCallback_(cq, parts);
   if (parts[0] === 'S') return snoozeCallback_(cq, parts);
+  if (parts[0] === 'CL') { // [Start closing] on the closing reminder (Closing.gs)
+    answerCallbackQuery(cq.id);
+    dropButtons_(chatId, cq.message.message_id);
+    return startClosing_(chatId, '');
+  }
   const p = getPending_(chatId);
   if (!p || p.pid !== parts[0]) {
     answerCallbackQuery(cq.id, 'This has expired. Please send it again.');
@@ -1004,7 +1009,10 @@ function handleCallback_(cq) {
   else if (p.kind === 'ocr') ocrCallback_(p, action, arg, getUserByChatId_(chatId));
   else if (p.kind === 'undoimg') undoImageCallback_(p, action);
   else if (p.kind === 'close') closingCallback_(p, action);
-  else if (p.kind === 'sheet') sheetCallback_(p, action);}
+  else if (p.kind === 'sheet') sheetCallback_(p, action);
+  // A photo of an album waits for this preview: start it once the tap finished the flow (OCR.gs).
+  startNextPhoto_(chatId, Date.now() + 25000);
+}
 
 /** Friendly reply for a message the parser couldn't use. */
 function parseErrorText_(r) {

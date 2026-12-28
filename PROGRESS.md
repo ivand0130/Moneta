@@ -3,11 +3,14 @@
 Claude Code updates this file at the end of every phase.
 
 ## Current phase
-Phase 9 — Final review (next).
-Phase 8, 7, 6, 5, 4, 3, 2B, 2, 1, 0 — DONE (Phase 8 approved by the owner 2026-11-09).
-Next: Phase 9 — Final review.
+ALL PHASES DONE. Phase 9 (final review) approved by the owner 2026-11-19.
+Phase 9, pre-Phase 9 recheck, 8, 7, 6, 5, 4, 3, 2B, 2, 1, 0 — DONE.
+Check at the next month-end closing (can't be tested before then): the
+[🔒 Start closing] reminder button, Price_History Month-End rows, archive
+protection, investment start values in /report and Dashboard "Month Start".
+Next: use the bot; bug reports and changes via the prompts in PHASES.md.
 
-## 2026-12-26: US dollars + Money Lover import (before Phase 9)
+## 2026-12-26: US dollars + Money Lover import
 Built and tested in Node with a fake Google Sheets; NOT yet run on the real
 sheet by the owner:
 - US stocks in dollars (SPEC 8): columns Currency + Buy Rate
@@ -23,6 +26,12 @@ sheet by the owner:
   main sheet in use (the owner typed budgets there, 2026-12-26)
 - Fixed: whole numbers ending in zeros lost them in the price reminder for
   nominal assets (5.000.000 → "5")
+2026-12-28: combined with Phase 9 (branch ccr-81c63fb0-k9mzhn), because the
+import was built on main, which has no Phase 9. Also changed for Phase 9:
+- importRun fills Category_History for the old months (Dashboard trends)
+- Closing: the month-end price snapshot of a USD asset keeps the price in
+  dollars and the value in Rupiah (it took the dollar price as Rupiah)
+- "@$200" is read as a price, like "$200/lembar"
 To do on the real sheet: clasp push, upgradeSheets, importCheck, importRun,
 new deployment version. The import file matches the owner's own category
 list (no categories added) and has been sent to the owner. Old months have no portfolio value or net worth (never recorded).
@@ -687,12 +696,119 @@ Still to change in code that is already built:
     in October blocked, /report of the closed month from the archive, failed
     archive check changes nothing (copy trashed), /setsheet, /setarchive
 
+- Pre-Phase 9 recheck — DONE 2026-11-18 (owner approved all 22 fixes + category trends, tested OK)
+  - Closing: a hold (CLOSING_HOLD Script Property: month, sheet ID, archive
+    link) is saved just before the first main-sheet write and removed when
+    the writes are done; while it exists for the current main sheet,
+    /closing refuses and explains the fix (/setsheet <archive copy>, which
+    releases it, or clearClosingHold in the editor). The job saves the
+    archive link before writing, so a stop by the 6-minute limit reports it
+  - While a closing is queued/running (activeClosingJob_), doPost answers
+    "closing is running, send again in 2 minutes" without taking the lock;
+    cleanupMessages and runReminders skip that run
+  - Archive copy: each purchase gets its last Price_History price up to the
+    month end (a price typed later doesn't count); the Password value is
+    blanked; Opening Balances written in one batch; closing on the month's
+    last day notes that budgets show Rp0 for the rest of that day
+  - New tab Category_History (Month Key, Month, Category, Type, Amount),
+    written at closing from categoryTotals_ (shared expense/income rule);
+    backfillCategoryHistory_ (in upgradeSheets) fills months closed earlier
+    from their archive sheets
+  - Password guard: for 10 min after a password prompt (and during the
+    15-min lockout) a numbers-only message is deleted, never parsed as an
+    amount
+  - Delete queue: end-of-day budget messages are a batch (b:1) deleted only
+    once due, never waited for; the queue is capped at 150 (the budget
+    messages due first are deleted early)
+  - /report of an earlier month that isn't closed: debts, investments and
+    net worth marked "(as of today)"
+  - Debts: an overpayment / amounts that changed since the preview → nothing
+    saved, preview again; a payment for a name with both hutang and piutang
+    asks which; Converted Trx checked before writing and written in one batch
+    (save and undo). Favorites: [Yes] carries what the reminder showed
+    (amount + hash); different → normal preview. Investments: sell matches
+    asset names case-insensitively. OCR: hutang save re-checks a closed
+    month; split-bill duplicate = same total + people + date (SPEC 10; when
+    someone else paid, only my share + payer are stored, so that is compared)
+  - Parser: "bulan depan" / "tempo tgl N" clamp to the target month's last
+    day. Keywords written in one batch; Logs, contact aliases and the
+    /adjust balance check run under the lock (hasLock() guard: the lock is
+    not re-entrant). Wallet Type regex in the sheet = walletKind_ aliases,
+    any case
+  - Dashboard rebuilt (rebuildDashboard_, run by upgradeSheets; the tab
+    only holds formulas/charts): This month (income, expense, net, savings
+    rate, spent per day, vs last month), Where your money is (cash,
+    investments, piutang, hutang, net worth, change since last closing),
+    Spending pace (projection vs total budget), Budget health table,
+    Category trends (this month, last month, 3-month usual, % of usual,
+    6-month sparkline; closed months from Category_History), Biggest
+    expenses, Expense by who logged it, Hutang/piutang due in 14 days, and
+    9 charts (added savings rate trend and budget vs spent)
+  - Tests: testClosing 16 (month-end price in the archive, Category_History
+    rows), testParser +6 cases, testDebtParser +6 due-date cases
+- Phase 9 (final review) — DONE 2026-11-19 (built 2026-11-18, owner approved all 14 gaps, tested OK)
+  - Review against SPEC (Sections 22/23): 14 missing/partial items found,
+    quota and error handling OK (see README "Limits to know")
+  - README.md (owner's guide: deploy, add a wallet, password, bot not
+    replying, monthly routine, editor functions, limits) and TESTING.md
+    (full checklist, SPEC 22 item 6)
+  - 1 /report filter: `/report bca`, `/report spending okt` (wallet wins over
+    group; a wallet is in a group if any of its comma-separated groups
+    matches). Filtered reports leave out debts, investments, net worth,
+    budgets and favorites (said at the top); transfers in/out of the filter
+    are listed, never income/expense (parseReportArgs_, resolveReportFilter_)
+  - 2 Closing writes a month-end snapshot into Price_History (one row per
+    purchase held at the month end, dated its last day, Source Closing,
+    Month-End Yes; price = last price up to the month end, else buy price).
+    Month-End rows are never pruned by later closings and are ignored by
+    lastHistoryPrices_. /closing requires the Month-End column
+  - 3 /report and the archive Report tab: per investment category opening
+    (from last month's snapshot; "—" before the first one), ending, change,
+    unrealized Rp and %. Dashboard: "Investments this month" block (bought,
+    sold, realized gain, portfolio now, change since month start) and per
+    category month start / now / change / gain % (helper column AH)
+  - 4 Budget lines in /report: remaining + Under / At / Over
+  - 5 Debt previews: wallet group shown; warnings for large amount,
+    duplicate, wallet going negative, future date (debtPreviewChecks_)
+  - 6 Buy without an asset name asks "Asset name?" (assets of that
+    category, Just "<category>", Other); 7 sell preview: Fee line with
+    [Enter fee] / [Change fee] / [No fee]; 8 /inv update unknown asset:
+    [Create it] sends a ready "beli …" message to copy
+  - 9 Adding to a Paid/Converted record offers [Create new Piutang/Hutang]
+  - 10 Split bill: low-confidence total/shares marked ⚠️ (same 0.8 threshold
+    as receipts)
+  - 11 Albums / several photos: queued (PHOTO_QUEUE Script Property + cache
+    flag, max 10), "📚 Got N photos — I'll show them one at a time"; the next
+    starts when the current preview is finished (or by the cleanup trigger
+    within a minute after a text answer / expiry)
+  - 12 Closing reminders have a [🔒 Start closing] button (CL|start → the
+    normal /closing summary)
+  - 13 Settings info row Receipts Folder ID (filled by /setreceipts, the
+    first photo and upgradeSettings; Archive Folder ID too)
+  - 14 Archive copies: every tab protected (warning-only) at closing
+  - Owner's change (2026-11-19): bare `/inv update` sends two messages:
+    "Send the new prices, one asset per line. Here's what you hold:" and a
+    ready /inv update (priceUpdateTemplate_) that parses back to every held
+    asset unchanged (test "/inv update template round-trips"); nothing
+    held → a short "buy first" message
+  - Owner's change (2026-11-19): refreshTemplate() (editor) rebuilds the
+    template as a cleaned copy of the main sheet, so hand-made settings
+    (Wallet Group / Investment Category multi-select, which Apps Script
+    can't set) are in the template too. Data tabs emptied; Wallets kept
+    (Opening Balance 0), Categories and Settings kept; chat IDs, GoPay
+    names, ID info rows cleared; Password 0000. Old template renamed
+    "(old date)", not deleted
+  - Owner's change (2026-11-19): long-term hutang/piutang are reminded on
+    the 1st only — the Monday weekly summary leaves them out (as SPEC 7
+    says); group records stay in both; a Monday the 1st (merged message)
+    still lists everything
+  - Tests: testReport 20, testClosing 17 (snapshot), testInvParser new
+    cases; all node-run tests pass. Nothing run in Apps Script yet
 ## Known issues
 - (Resolved in Phase 4) Conversions are Expense/Income rows with Direction
   None, so every total that counts Type = Expense / Income includes them
 - Price columns use Rp#,##0, so fractional unit prices (e.g. reksadana NAV)
   display rounded (the stored value is exact)
-- Closed-month protection is not built yet (Closing phase)
 - After /undo of the newest rows, the next entry reuses the same IDs
   (TRX/LNK/SAL: nextId_ = highest + 1). Harmless (the old rows are gone)
 - Investments: one source wallet per purchase; a buy paid from two wallets
@@ -712,12 +828,26 @@ Still to change in code that is already built:
 - Weekly/monthly summaries have no Snooze (by design); the weekly summary
   for a user lists their own records plus records whose owner is unknown.
   Snooze only appears when the morning message has exactly one item
+- Owner's PC (Windows): PowerShell blocks npm/clasp scripts; use
+  Set-ExecutionPolicy -Scope CurrentUser RemoteSigned, or npm.cmd / clasp.cmd.
+  In the editor, pick the function in the dropdown before Run (Template.gs
+  defaults to createTemplate, which refuses to run once sheets exist)
 - clasp 3.4 prints "Skipping push." when the online appsscript.json differs
   (here only a trailing newline); `clasp push --force` after checking
 - A favorite paid more than 7 days early (3 for weekly) still gets its
   prompt on the due date; tap Skip
 - Phase 8 report ("paid vs skipped") should count Transactions rows by
   Favorite ID (one per Link ID) and Last Skipped in the month
+- Dashboard "Spending pace" is a straight-line projection: fixed costs paid
+  early in the month make it look high at first
+- Split-bill duplicate check when someone else paid compares my share + the
+  payer (the full participant list isn't stored)
+- Photo queue: the next photo waits for any open preview in that chat (up to
+  10 minutes); max 10 waiting; a lost queue means resending the photos
+- Investment "Month Start" values only exist from the first closing after
+  2026-11-18 (earlier months show "—")
+- A filtered /report of a closed month whose archive can't be opened shows
+  the saved (unfiltered) summary and says so
 
 ## Notes / decisions made during build
 - Formulas written by script must be written while the sheet locale is

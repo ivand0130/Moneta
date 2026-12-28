@@ -120,11 +120,37 @@ function closingPlan_(snap, year, month) {
     if (!latest[id] || (p['date'] instanceof Date && latest[id]['date'] instanceof Date && p['date'] >= latest[id]['date']) ||
         !(latest[id]['date'] instanceof Date)) latest[id] = p;
   });
+  // Month-end snapshots (Month-End = Yes) stay: /report and the Dashboard read each month's opening values from them.
   const removePrices = snap.prices.filter(function (p) {
     const id = str(p['inv id']);
     if (goneInv[id]) return true;
+    if (str(p['month-end']).toLowerCase() === 'yes') return false;
     return p['date'] instanceof Date && p['date'] < end && latest[id] !== p;
   }).map(function (p) { return p._row; });
+
+  // Month-end snapshot (SPEC 8 "Closing & reporting"): one Price_History row per purchase held at the month end,
+  // with the price that counted on that day (the last price up to the month end, else the buy price).
+  const lastDay = new Date(year, month + 1, 0);
+  const priceAt = {};
+  snap.prices.forEach(function (p) {
+    const id = str(p['inv id']);
+    if (!id || !(p['date'] instanceof Date) || p['date'] >= end || p['price'] === '' || p['price'] === null) return;
+    if (!priceAt[id] || p['date'] >= priceAt[id].date) priceAt[id] = { date: p['date'], price: Number(p['price']) || 0 };
+  });
+  const snapshotRows = snap.investments.filter(function (x) {
+    return x.id && x.date && x.date < end && !goneInv[x.id];
+  }).map(function (x) {
+    const laterSold = snap.sales.filter(function (s) { return s.invId === x.id && !(s.date && s.date < end); })
+      .reduce(function (t, s) { return t + s.qty; }, 0);
+    const qty = roundInv_(x.qty + laterSold);
+    const current = x.current !== null && x.current !== undefined && (!x.lastUpdate || x.lastUpdate < end) ? x.current : null;
+    // Price as the sheet stores it (dollars for a USD asset, like Price_History); Value is always Rupiah.
+    const usd = x.currency === 'USD';
+    const price = priceAt[x.id] ? priceAt[x.id].price : !usd ? (current !== null ? current : x.price)
+      : roundInv_(current !== null ? current / x.rate : x.price / x.buyRate);
+    return { date: lastDay, invId: x.id, asset: x.asset, price: price,
+      value: Math.round(qty * lotMult_(x.unit) * price * (usd ? x.rate : 1)), qty: qty };
+  }).filter(function (r) { return r.qty > 1e-9; });
 
   // Budgets of this month (Budget_History)
   const budgetRows = (snap.categories || []).filter(function (c) { return c.type === 'Expense' && c.budget > 0; }).map(function (c) {
@@ -133,15 +159,37 @@ function closingPlan_(snap, year, month) {
       status: spent > c.budget ? 'Over' : spent === c.budget ? 'At' : 'Under' };
   });
 
+  // Every category's expense and income of this month (Category_History: the Dashboard's category trends).
+  const categoryRows = categoryTotals_(removed, start, end);
+
   return {
-    errors: errors, start: start, end: end,
+    errors: errors, start: start, end: end, categoryRows: categoryRows, snapshotRows: snapshotRows,
     removeTrx: removed.map(function (r) { return r._row; }), keepCount: kept.length,
     removedCount: removed.length, removedSum: removed.reduce(function (s, r) { return s + amt(r); }, 0),
     openings: openings, debtChanges: debtChanges,
     removeDebts: snap.debts.filter(function (d) { return goes[d.id]; }).map(function (d) { return d.row; }),
     removeInv: soldOut.map(function (x) { return x.row; }), removeSales: removeSales, removePrices: removePrices,
-    closedItems: closedItems, budgetRows: budgetRows
+    closedItems: closedItems, budgetRows: budgetRows,
+    currency: snap.investments.some(function (x) { return x.currency === 'USD'; }) ? 'USD' : '' // for paintUsd_
   };
+}
+
+/**
+ * Expense and income per category of the rows dated in [start, end), by the shared rules
+ * (countsAsExpense_ / countsAsIncome_): [{ type, category, amount }], sorted. Pure.
+ */
+function categoryTotals_(rows, start, end) {
+  const by = {};
+  rows.forEach(function (r) {
+    if (!(r['date'] instanceof Date) || r['date'] < start || r['date'] >= end) return;
+    const type = countsAsExpense_(r) ? 'Expense' : countsAsIncome_(r) ? 'Income' : '';
+    if (!type) return;
+    const k = type + '|' + (String(r['category'] || '').trim() || '(none)');
+    by[k] = (by[k] || 0) + (Number(r['amount']) || 0);
+  });
+  return Object.keys(by).sort().map(function (k) {
+    return { type: k.split('|')[0], category: k.slice(k.indexOf('|') + 1), amount: by[k] };
+  });
 }
 
 /**
@@ -156,6 +204,25 @@ function archiveTrimPlan_(snap, end) {
   snap.investments.forEach(function (x) {
     const back = laterSales.filter(function (s) { return s.invId === x.id; }).reduce(function (t, s) { return t + s.qty; }, 0);
     if (back > 0 && before(x.date)) invChanges[x.row] = { 'Quantity': roundInv_(x.qty + back), 'Status': 'Holding' };
+  });
+  // Values at the month end: each purchase gets its last Price_History price up to the month end (a price
+  // typed after the month end must not count). No price up to then but a later one → blank (= buy price).
+  const lastBefore = {}, hasLater = {};
+  snap.prices.forEach(function (p) {
+    const id = String(p['inv id'] || '').trim();
+    if (!id || !(p['date'] instanceof Date) || p['price'] === '' || p['price'] === null) return;
+    if (!before(p['date'])) { hasLater[id] = true; return; }
+    if (!lastBefore[id] || p['date'] >= lastBefore[id]['date']) lastBefore[id] = p;
+  });
+  snap.investments.forEach(function (x) {
+    if (!x.id || !before(x.date)) return;
+    const p = lastBefore[x.id];
+    if (!p && !hasLater[x.id]) return; // the price never changed after the month end: keep it
+    const price = p ? Number(p['price']) || 0 : '';
+    if (price === (x.current === null || x.current === undefined ? '' : x.current)) return;
+    const change = invChanges[x.row] || (invChanges[x.row] = {});
+    change['Current Price'] = price;
+    change['Last Price Update'] = p ? p['date'] : '';
   });
   return {
     removeTrx: snap.trx.filter(function (r) { return !before(r['date']); }).map(function (r) { return r._row; }),
@@ -284,6 +351,7 @@ function archiveFolder_() {
   const found = parent.getFoldersByName('Archive');
   const folder = found.hasNext() ? found.next() : parent.createFolder('Archive');
   PropertiesService.getScriptProperties().setProperty(PROP.ARCHIVE_FOLDER_ID, folder.getId());
+  try { setSettingValue_(openMainSheet_(), 'Archive Folder ID', folder.getId()); } catch (err) { /* info row only */ }
   return folder;
 }
 
@@ -306,9 +374,11 @@ function archiveFileName_(year, month) {
 /** '', or what upgradeSheets must add first (closing writes Carried Paid and Closed_History). */
 function closingSchemaMissing_(ss) {
   const missing = [];
-  [TAB.CLOSED_HISTORY, TAB.BUDGET_HISTORY, TAB.REPORT].forEach(function (t) { if (ss.getSheetByName(t) === null) missing.push('tab ' + t); });
+  [TAB.CLOSED_HISTORY, TAB.BUDGET_HISTORY, TAB.CATEGORY_HISTORY, TAB.REPORT].forEach(function (t) { if (ss.getSheetByName(t) === null) missing.push('tab ' + t); });
   const debts = ss.getSheetByName(TAB.DEBTS);
   if (debts !== null && getHeaderMap_(debts)['carried paid'] === undefined) missing.push('column Hutang_Piutang → Carried Paid');
+  const prices = ss.getSheetByName(TAB.PRICES);
+  if (prices !== null && getHeaderMap_(prices)['month-end'] === undefined) missing.push('column Price_History → Month-End');
   return missing.length ? 'The sheet needs an update first (' + missing.join(', ') + '): run upgradeSheets in the Apps Script editor, then /closing again.' : '';
 }
 
@@ -352,6 +422,8 @@ function startClosing_(chatId, args) {
   sendTyping_(chatId);
   const schema = closingSchemaMissing_(ss);
   if (schema) return sendMessage(chatId, '⚠️ ' + escapeHtml_(schema));
+  const held = readClosingHold_();
+  if (held) return sendMessage(chatId, closingHoldText_(held));
   const snap = closingSnapshot_(ss);
   const ym = closingMonth_(args, snap.trx, now);
   if (!ym) return sendMessage(chatId, "I couldn't read the month. Example: <code>/closing oktober 2026</code>.");
@@ -393,6 +465,10 @@ function startClosing_(chatId, args) {
   section('⭐ Favorites not logged this month', r.favorites.filter(function (f) { return f.status === 'not logged'; })
     .map(function (f) { return escapeHtml_(f.name); }));
   section('📈 No price this month (the last price is kept)', oldPrices.map(escapeHtml_));
+  if (monthKey_(ym.year, ym.month) === monthKey_(now.getFullYear(), now.getMonth())) {
+    L.push('', 'ℹ️ This month is closed on its last day, so for the rest of today budgets, /budget and the Dashboard ' +
+      'show Rp0 spent (this month\'s entries move to the archive). Entries from tomorrow count for next month as usual.');
+  }
   L.push('', '⚠️ <b>This is final</b> (there is no reopen). Entries dated in ' + escapeHtml_(label) + ' will be blocked afterwards.');
 
   const p = newPending_(chatId, 'close', { year: ym.year, month: ym.month });
@@ -441,6 +517,63 @@ function writeClosingJob_(job) {
   CacheService.getScriptCache().put('closing_job', job ? 'x' : '[]', 21600);
 }
 
+/**
+ * The closing job while it is queued or running (a stopped one older than
+ * CLOSING_STALE_MS doesn't count), or null. Cheap when there is none (cache).
+ * doPost, cleanupMessages and runReminders wait for it instead of piling up
+ * behind the closing's long lock.
+ */
+function activeClosingJob_() {
+  if (CacheService.getScriptCache().get('closing_job') === '[]') return null;
+  const job = readClosingJob_();
+  if (!job) return null;
+  if (job.state === 'running' && Date.now() - (job.startedAt || 0) > CLOSING_STALE_MS) return null;
+  if (job.state !== 'running' && Date.now() - (job.at || 0) > CLOSING_STALE_MS) return null;
+  return job;
+}
+
+/** doPost while a closing runs: the message is not logged, the sender is asked to send it again. */
+function replyClosingBusy_(update, job) {
+  const text = '⏳ The closing of ' + escapeHtml_(monthLabel_(job.year, job.month, true)) +
+    ' is running. Nothing was saved: please send this again in 2 minutes.';
+  if (update.callback_query) answerCallbackQuery(update.callback_query.id, 'Closing is running. Try again in 2 minutes.');
+  else if (update.message) sendMessage(String(update.message.chat.id), text);
+}
+
+/**
+ * A closing that stopped while it was changing the main sheet:
+ * { key, label, sheetId, archiveUrl, at }, or null. Saved just before the
+ * first write and removed when the writes are done, so running /closing again
+ * can't count the month twice. It only applies to the sheet it happened in:
+ * switching to the archive copy with /setsheet releases it.
+ */
+function readClosingHold_() {
+  let hold = null;
+  try { hold = JSON.parse(getProp_(PROP.CLOSING_HOLD) || 'null'); } catch (err) { return null; }
+  return hold && hold.sheetId === getProp_(PROP.MAIN_SHEET_ID) ? hold : null;
+}
+
+function writeClosingHold_(hold) {
+  const props = PropertiesService.getScriptProperties();
+  if (hold) props.setProperty(PROP.CLOSING_HOLD, JSON.stringify(hold));
+  else props.deleteProperty(PROP.CLOSING_HOLD);
+}
+
+function closingHoldText_(hold) {
+  return '⛔ The closing of <b>' + escapeHtml_(hold.label) + '</b> stopped halfway (' + escapeHtml_(formatDate_(new Date(hold.at))) +
+    '), so the main sheet may be partly changed. Closing again now would count that month twice, so closing is on hold.\n\n' +
+    '<b>To fix it:</b>\n1. The <a href="' + escapeHtml_(hold.archiveUrl) + '">archive copy</a> is the full sheet from just before closing.\n' +
+    '2. Send <code>/setsheet ' + escapeHtml_(hold.archiveUrl) + '</code> to use it as the main sheet ' +
+    '(anything logged after the failed closing must be logged again).\n3. Send /closing again.\n' +
+    'If you are sure the main sheet was not changed, run <b>clearClosingHold</b> in the Apps Script editor instead.';
+}
+
+/** Run from the editor ONLY when you are sure the main sheet is fine after a stopped closing. */
+function clearClosingHold() {
+  writeClosingHold_(null);
+  console.log('PASS: closing hold cleared. /closing works again.');
+}
+
 /** Called by the 1-minute cleanup trigger: runs a queued closing. Exits at once when there is none. */
 function processClosingJob_() {
   if (CacheService.getScriptCache().get('closing_job') === '[]') return;
@@ -451,9 +584,10 @@ function processClosingJob_() {
     if (job.state === 'running') {
       if (Date.now() - job.startedAt > CLOSING_STALE_MS) {
         try {
-          editMessage(job.chatId, job.msgId, '⚠️ The closing of ' + escapeHtml_(monthLabel_(job.year, job.month, true)) +
-            ' stopped before it finished. Check the Logs tab; ' + (job.archiveUrl ? 'the archive <a href="' + escapeHtml_(job.archiveUrl) +
-            '">copy</a> was taken just before.' : 'nothing was changed before the archive copy.'));
+          const hold = readClosingHold_();
+          editMessage(job.chatId, job.msgId, hold ? closingHoldText_(hold) : '⚠️ The closing of ' +
+            escapeHtml_(monthLabel_(job.year, job.month, true)) + ' stopped before it changed the main sheet. Check the Logs tab, then ' +
+            '/closing again.');
         } catch (err) { /* message gone */ }
         logError_('processClosingJob_', new Error('closing job did not finish'), JSON.stringify(job));
         writeClosingJob_(null);
@@ -493,6 +627,8 @@ function runClosingJob_(job) {
   const now = new Date();
   const blocker = closingSchemaMissing_(ss) || closingBlocker_(job.year, job.month, loadTransactions_(ss), loadReportRows_(ss), now);
   if (blocker) return editMessage(job.chatId, job.msgId, '🔒 ' + escapeHtml_(blocker));
+  const held = readClosingHold_();
+  if (held) return editMessage(job.chatId, job.msgId, closingHoldText_(held));
   progress('making the archive copy and updating the main sheet');
   const folder = archiveYearFolder_(job.year);
   const name = archiveFileName_(job.year, job.month);
@@ -512,13 +648,21 @@ function runClosingJob_(job) {
       if (copy.count !== before.count || Math.abs(copy.sum - before.sum) > 0.5) {
         throw new Error('archive check failed: ' + copy.count + ' rows / ' + copy.sum + ' in the copy vs ' + before.count + ' / ' + before.sum);
       }
+      // From here the main sheet changes: a hold (and the archive link) are saved first, so a stop
+      // (error or the 6-minute limit) can't be followed by a second closing that counts the month twice.
+      writeClosingHold_({ key: key, label: label, sheetId: ss.getId(), archiveUrl: archive.getUrl(), at: Date.now() });
+      job.archiveUrl = archive.getUrl();
+      writeClosingJob_(job);
       changing = true;
-      const wallets = ss.getSheetByName(TAB.WALLETS);
-      plan.openings.forEach(function (o) { writeRowsByHeaders_(wallets, o.row, [{ 'Opening Balance': o.value }]); });
+      const openings = {};
+      plan.openings.forEach(function (o) { openings[o.row] = { 'Opening Balance': o.value }; });
+      rewriteTableRows_(ss.getSheetByName(TAB.WALLETS), [], openings);
       rewriteTableRows_(ss.getSheetByName(TAB.DEBTS), plan.removeDebts, plan.debtChanges);
       rewriteTableRows_(ss.getSheetByName(TAB.SALES), plan.removeSales, {});
       rewriteTableRows_(ss.getSheetByName(TAB.INVESTMENTS), plan.removeInv, {});
       rewriteTableRows_(ss.getSheetByName(TAB.PRICES), plan.removePrices, {});
+      appendRows_(ss.getSheetByName(TAB.PRICES), 'Inv ID', snapshotObjects_(plan.snapshotRows));
+      paintUsd_(ss, plan.currency); // rows moved up: put the $ formats back on the right rows
       const kept = rewriteTransactions_(ss, plan.removeTrx);
       const src = collectReportSource_(archive); // the full copy from just before: the month's numbers
       src.prev = previousTotals_(loadReportRows_(ss), src.trx, key);
@@ -528,6 +672,10 @@ function runClosingJob_(job) {
       appendRows_(ss.getSheetByName(TAB.BUDGET_HISTORY), 'Month Key', plan.budgetRows.map(function (b) {
         return { 'Month Key': key, 'Month': monthLabel_(job.year, job.month, false), 'Category': b.category, 'Budget': b.budget,
           'Spent': b.spent, 'Remaining': b.remaining, 'Status': b.status };
+      }));
+      appendRows_(ss.getSheetByName(TAB.CATEGORY_HISTORY), 'Month Key', plan.categoryRows.map(function (c) {
+        return { 'Month Key': key, 'Month': monthLabel_(job.year, job.month, false), 'Category': c.category, 'Type': c.type,
+          'Amount': c.amount };
       }));
       appendRows_(ss.getSheetByName(TAB.CLOSED_HISTORY), 'Month Key', plan.closedItems.map(function (c) {
         return { 'Month Key': key, 'Month': monthLabel_(job.year, job.month, false), 'Kind': c.kind, 'ID': c.id, 'Name': c.name,
@@ -545,11 +693,10 @@ function runClosingJob_(job) {
       if (archive) { try { DriveApp.getFileById(archive.getId()).setTrashed(true); } catch (e) { logError_('runClosingJob_ (trash copy)', e); } }
       return fail('Closing stopped before changing anything in the main sheet.', err);
     }
-    return fail('Closing stopped while updating the main sheet. The archive <a href="' + escapeHtml_(archive.getUrl()) +
-      '">copy</a> is the full sheet from just before closing: compare with it (or copy its tabs back) and tell me what you see.', err);
+    const hold = readClosingHold_();
+    return fail(hold ? closingHoldText_(hold) : 'Closing stopped while updating the main sheet.', err);
   }
-  job.archiveUrl = archive.getUrl();
-  writeClosingJob_(job);
+  writeClosingHold_(null); // the main sheet is complete: closing works normally again
 
   // 4. Trim the archive to this month, add its Report tab, send the report.
   progress('writing the report');
@@ -561,6 +708,9 @@ function runClosingJob_(job) {
     rewriteTableRows_(archive.getSheetByName(TAB.INVESTMENTS), trim.removeInv, trim.invChanges);
     rewriteTableRows_(archive.getSheetByName(TAB.PRICES), trim.removePrices, {});
     rewriteTableRows_(archive.getSheetByName(TAB.DEBTS), trim.removeDebts, {});
+    appendRows_(archive.getSheetByName(TAB.PRICES), 'Inv ID', snapshotObjects_(plan.snapshotRows));
+    paintUsd_(archive, plan.currency);
+    setSettingValue_(archive, SETTING.PASSWORD, ''); // the archive is a record, not a place for the /saldo password
     SpreadsheetApp.flush();
     const reportRows = loadReportRows_(ss);
     const src = collectReportSource_(archive);
@@ -571,6 +721,7 @@ function runClosingJob_(job) {
     upsertReportRow_(ss, reportRowValues_(r, 'Closed', closedAt, archive.getUrl(), 'Closed by ' + job.by));
     upsertReportRow_(archive, reportRowValues_(r, 'Closed', closedAt, archive.getUrl(), 'Archive of ' + label));
     const tab = writeArchiveReportTab_(archive, r);
+    protectArchive_(archive, label);
     reportText = formatReportText_(r, getSettingYes_(SETTING.HIDE_AMOUNTS), 'closed', archive.getUrl() + '#gid=' + tab.getSheetId());
   } catch (err) {
     logError_('runClosingJob_ (archive report)', err, key);
@@ -587,6 +738,28 @@ function runClosingJob_(job) {
     try { sendTimed_(chatId, reportText, NET_WORTH_DELETE_SECONDS); } catch (err) { logError_('runClosingJob_ (send report)', err, chatId); }
   });
   recordEvent_('closing ' + key + ': done');
+}
+
+/** Price_History objects of the month-end snapshot (Source "Closing", Month-End "Yes"). */
+function snapshotObjects_(rows) {
+  return (rows || []).map(function (r) {
+    return { 'Date': r.date, 'Inv ID': r.invId, 'Asset Name': r.asset, 'Price': r.price, 'Value': r.value, 'Source': 'Closing',
+      'Month-End': 'Yes' };
+  });
+}
+
+/**
+ * A closed month is final (SPEC 18): every tab of its archive gets a warning-only protection, so an
+ * accidental edit asks "are you sure?" first. (The script itself can still write it.)
+ */
+function protectArchive_(archive, label) {
+  archive.getSheets().forEach(function (sheet) {
+    try {
+      sheet.protect().setDescription('Archive of ' + label + ' (closed month)').setWarningOnly(true);
+    } catch (err) {
+      logError_('protectArchive_', err, sheet.getName());
+    }
+  });
 }
 
 /** The archive's Report tab (first tab), plain amounts. Returns the sheet. */
@@ -620,8 +793,9 @@ function runClosingOverdueReminder_(now) {
   if (monthKey_(ym.year, ym.month) >= monthKey_(now.getFullYear(), now.getMonth())) return; // nothing older than this month
   const text = '📅 <b>' + escapeHtml_(monthLabel_(ym.year, ym.month, true)) + "</b> isn't closed yet. When everything is logged, " +
     'close it with /closing (months are closed oldest first).';
+  const buttons = { reply_markup: keyboard_([[['🔒 Start closing', 'CL|start']]]) };
   uniqueChatIds_((getUsers_() || []).filter(function (u) { return u.active; })).forEach(function (chatId) {
-    try { sendMessage(chatId, text); } catch (err) { logError_('runClosingOverdueReminder_', err, chatId); }
+    try { sendMessage(chatId, text, buttons); } catch (err) { logError_('runClosingOverdueReminder_', err, chatId); }
   });
 }
 
@@ -632,7 +806,8 @@ function runClosingReminder_(now) {
   if (row && String(row['status']).trim().toLowerCase() === 'closed') return;
   const text = '📅 Today is the last day of <b>' + escapeHtml_(monthLabel_(now.getFullYear(), now.getMonth(), true)) + '</b>. ' +
     'When everything for this month is logged (and prices are updated), close it with /closing.';
+  const buttons = { reply_markup: keyboard_([[['🔒 Start closing', 'CL|start']]]) }; // shows the summary first (handleCallback_)
   uniqueChatIds_((getUsers_() || []).filter(function (u) { return u.active; })).forEach(function (chatId) {
-    try { sendMessage(chatId, text); } catch (err) { logError_('runClosingReminder_', err, chatId); }
+    try { sendMessage(chatId, text, buttons); } catch (err) { logError_('runClosingReminder_', err, chatId); }
   });
 }

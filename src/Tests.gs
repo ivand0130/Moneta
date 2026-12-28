@@ -226,6 +226,12 @@ function testParser() {
     ['50rb makan 5 okt', { date: '2025-10-5' }],
     ['50rb makan 2 hari lalu', { date: '2026-9-23', note: 'makan' }],
     ['50rb makan 3 days ago', { date: '2026-9-22' }],
+    ['50rb makan today', { date: '2026-9-25', note: 'makan' }],
+    ['50rb makan hari ini', { date: '2026-9-25', note: 'makan' }],
+    ['50rb makan 3 hari yang lalu', { date: '2026-9-22', note: 'makan' }],
+    ['50rb makan 20/09/25', { date: '2025-9-20', note: 'makan' }],
+    ['50rb makan 5 okt 2025', { amount: 50000, date: '2025-10-5', note: 'makan' }],
+    ['50rb makan kemarin 20/09', { ok: false, error: 'multiple_dates' }],
     // Wallets
     ['50rb makan siang di KFC BCA', { wallet: 'BCA', note: 'makan siang di KFC', category: 'Food' }],
     ['bensin 50rb kemarin pakai gopay', { wallet: 'GoPay', note: 'bensin', date: '2026-9-24' }],
@@ -676,7 +682,20 @@ function testDebtParser() {
   t('no match: closest names first (a whole word, then typos)', sortByNameMatch_(recs, 'kriesta').map(function (r) { return r.id; }),
     ['HTG-002', 'HTG-003', 'HTG-001']);
   t('no match: "krista" is a word of "GMS Krista"', sortByNameMatch_(recs, 'krista')[0].id, 'HTG-002');
-  const total = cases.length + 12;
+  // Due dates at month end clamp to the target month's last day (fixed "now")
+  const due = function (text, now) {
+    const c = debtCtx_();
+    c.now = now;
+    const r = parseDebt_(text, c);
+    return r && r.due ? testValue_(r.due) : (r && r.error) || null;
+  };
+  t('due: bulan depan on 31 Jan → 28 Feb', due('piutang 500rb Budi tempo bulan depan', new Date(2026, 0, 31, 10)), '2026-2-28');
+  t('due: next month on 31 Jan (leap year) → 29 Feb', due('piutang 500rb Budi due next month', new Date(2028, 0, 31, 10)), '2028-2-29');
+  t('due: bulan depan on 31 Dec → 31 Jan', due('piutang 500rb Budi tempo bulan depan', new Date(2026, 11, 31, 10)), '2027-1-31');
+  t('due: bulan depan mid-month', due('piutang 500rb Budi tempo bulan depan', new Date(2026, 8, 25, 10)), '2026-10-25');
+  t('due: tempo tgl 30 on 31 Jan → 28 Feb', due('piutang 500rb Budi tempo tgl 30', new Date(2026, 0, 31, 10)), '2026-2-28');
+  t('due: tempo tgl 31 on 30 Apr → 31 May', due('piutang 500rb Budi tempo tgl 31', new Date(2026, 3, 30, 10)), '2026-5-31');
+  const total = cases.length + 18;
   console.log((pass === total ? 'PASS' : 'FAIL') + ': testDebtParser ' + pass + '/' + total);
 }
 
@@ -859,7 +878,10 @@ function testReminders() {
   t('monthly = long-term + groups', monthly.ids, ['PTG-005', 'PTG-010']);
   t('monthly lists open group members only', monthly.text.indexOf('PTG-010-A') !== -1 && monthly.text.indexOf('PTG-010-B') === -1, true);
   const weekly = buildSummaryReminder_(top, debts, now, { weekly: true, monthly: false }, false);
-  t('weekly = every open record', weekly.ids.length, 9);
+  t('weekly = every open record except long-term', [weekly.ids.length, weekly.ids.indexOf('PTG-005'), weekly.text.indexOf('<b>Groups</b>') !== -1],
+    [8, -1, true]);
+  t('Monday the 1st (merged) = every open record, long-term included',
+    buildSummaryReminder_(top, debts, now, { weekly: true, monthly: true }, false).ids.indexOf('PTG-005') !== -1, true);
   t('nothing open → no message', buildSummaryReminder_([], debts, now, { weekly: true }, false), null);
 
   const owners = debtOwners_([{ 'debt id': 'PTG-001', 'logged by': 'Me' }, { 'debt id': 'PTG-010-A', 'logged by': 'Partner' },
@@ -883,7 +905,7 @@ function testReminders() {
   const two = buildMorningMessage_([fav1, fav2], { kind: 'daily', text: '⏰ due', ids: ['PTG-003'] }, now);
   t('several → one list, no buttons', [two.markup, two.text.indexOf('Listrik') !== -1 && two.text.indexOf('Kos') !== -1 && two.text.indexOf('⏰ due') !== -1], [undefined, true]);
   t('nothing → no message', buildMorningMessage_([], null, now), null);
-  console.log((pass === 21 ? 'PASS' : 'FAIL') + ': testReminders ' + pass + '/21');
+  console.log((pass === 22 ? 'PASS' : 'FAIL') + ': testReminders ' + pass + '/22');
 }
 
 /** Investment test data: wallets typed Saham / Emas / Others, and purchase rows (stocks in lots, prices per lembar). */
@@ -1008,7 +1030,25 @@ function testInvParser() {
   t('sold assets are not updated', parseInvUpdate_('TLKM 3.100', ctx.investments).unknown, ['TLKM']);
   t('price "/lot" ÷100, "/lbr" as is', [parseInvUpdate_('BBCA 1.020rb/lot', ctx.investments).items[0].price,
     parseInvUpdate_('BBCA 10.200/lbr', ctx.investments).items[0].price], [10200, 10200]);
-  const total = 27 + cases.length;
+  // The template /inv update sends parses back exactly: every held asset, its latest price, nothing unknown or unreadable
+  const tpl = priceUpdateTemplate_(priceTemplateLines_(ctx.investments));
+  const back = parseInvUpdate_(tpl.split('\n').slice(1).join('\n'), ctx.investments);
+  t('/inv update template round-trips', [tpl.split('\n')[0], back.items.map(function (it) { return it.name + ' ' + it.price; }),
+    back.unknown, back.bad], ['/inv update', ['Antam 1350000', 'RDPU X 1520.35', 'BBCA 9900'], [], []]);
+  t('update keeps the typed price of unknown names', parseInvUpdate_('XYZ 1.380rb/gr', ctx.investments).unknownPrices, { XYZ: '1.380rb/gr' });
+
+  // Buying with only a category named asks the asset name; the sell fee is typed as an amount
+  t('category only → asset asked', [parseInvestment_('beli emas 2gr 1.350rb/gr dari BCA', ctx).assetFromCategory,
+    parseInvestment_('beli Antam 1gr 1.4jt/gr', ctx).assetFromCategory, parseInvestment_('beli BBCA 1 lot 9.800/lbr', ctx).assetFromCategory],
+    [true, false, false]);
+  const catInv = ctx.investments.concat([
+    Object.assign({}, ctx.investments[2], { id: 'INV-0008', asset: 'UBS', date: new Date(2026, 5, 1), row: 9 }),
+    Object.assign({}, ctx.investments[2], { id: 'INV-0009', asset: 'Emas', date: new Date(2026, 6, 1), row: 10 }),
+    Object.assign({}, ctx.investments[2], { id: 'INV-0010', asset: 'antam', date: new Date(2025, 0, 1), row: 11 })]);
+  t('asset buttons: most recent first, no category name, no repeats, max', [categoryAssets_(catInv, 'emas', 6),
+    categoryAssets_(catInv, 'Emas', 1), categoryAssets_(catInv, 'Crypto', 6)], [['UBS', 'Antam'], ['UBS'], []]);
+  t('sell fee amounts', ['5rb', '12.500', 'fee 5rb', '0', 'abc', '2 lot'].map(readInvFee_), [5000, 12500, 5000, 0, null, null]);
+  const total = 32 + cases.length;
   console.log((pass === total ? 'PASS' : 'FAIL') + ': testInvParser ' + pass + '/' + total);
 }
 
@@ -1089,6 +1129,7 @@ function testInvUsd() {
   };
   const half = ['USD', 0.5, 700 * rate, 350 * rate];
   t('beli META $700/lembar', buy('beli META 0,5 lembar $700/lembar'), half);
+  t('beli META @$700', buy('beli META 0,5 lembar @$700'), half);
   t('beli META @700', buy('beli META 0,5 lembar @700'), half);
   t('beli META 700/lembar', buy('beli META 0,5 lembar 700/lembar'), half);
   t('beli META total $350', buy('beli META 0,5 lembar total $350'), half);
@@ -1111,6 +1152,14 @@ function testInvUsd() {
   t('/inv shows dollars and the Rupiah value', [text.indexOf('avg $600.00 → now $700.00/lembar') !== -1, text.indexOf('Rp6.300.000') !== -1,
     text.indexOf('$1 = Rp18.000') !== -1], [true, true, true]);
   t('price lines to copy', priceTemplateLines_(ctx.investments).filter(function (l) { return /USD|META/.test(l); }), ['USD 18.000', 'META $700.00']);
+  // Closing: the month-end snapshot keeps the price in dollars and the value in Rupiah
+  const snapOf = function (prices, x) {
+    return closingPlan_({ trx: [], walletRows: [], debts: [], sales: [], categories: [], prices: prices, investments: [Object.assign({}, meta,
+      { date: new Date(2026, 8, 1), lastUpdate: null, row: 2 }, x || {})] }, 2026, 9).snapshotRows.map(function (r) { return [r.price, r.value]; });
+  };
+  t('month-end snapshot from Price_History', snapOf([{ 'inv id': meta.id, 'date': new Date(2026, 9, 20), 'price': 650, 'value': 1, _row: 2 }]), [[650, Math.round(meta.qty * 650 * rate)]]);
+  t('month-end snapshot from the current price', snapOf([]), [[700, Math.round(meta.qty * 700 * rate)]]);
+  t('month-end snapshot from the buy price', snapOf([], { current: null }), [[600, Math.round(meta.qty * 600 * rate)]]);
   console.log((pass === count ? 'PASS' : 'FAIL') + ': testInvUsd ' + pass + '/' + count);
 }
 
@@ -1135,6 +1184,12 @@ function testImport() {
   t('a date in the wrong part', change(function (d) { d.history.trx[1][1] = '2026-12-01'; }), 1);
   t('an unreadable date', change(function (d) { d.history.trx[1][1] = '30/11/2026'; }), 1);
   t('not an import file', importProblems_({}).length, 1);
+  const row = function (y, m, d, type, cat, amount) {
+    return { date: new Date(y, m, d), type: type, category: cat, amount: amount, direction: type === 'Income' ? 'In' : 'Out' };
+  };
+  t('old months in Category_History (adjustments left out)', importCategoryHistory_([row(2026, 9, 5, 'Expense', 'Food', 10), row(2026, 9, 31, 'Expense', 'Food', 5),
+    row(2026, 10, 1, 'Income', 'Salary', 100), row(2026, 10, 2, 'Adjustment', 'Adjustment', 7)], [202610, 202611])
+    .map(function (r) { return [r['Month Key'], r['Category'], r['Type'], r['Amount']]; }), [[202610, 'Food', 'Expense', 15], [202611, 'Salary', 'Income', 100]]);
   console.log((pass === count ? 'PASS' : 'FAIL') + ': testImport ' + pass + '/' + count);
 }
 
@@ -1312,8 +1367,18 @@ function testClosing() {
   const snap4 = testClosingSnap_();
   snap4.sales.push({ row: 3, saleId: 'SAL-0002', invId: 'INV-0002', date: new Date(2026, 10, 1), qty: 1, price: 1100000, fee: 0, link: 'LNK-9' });
   snap4.investments[1].qty = 1;
+  snap4.investments[0].current = 5500;
+  snap4.investments[1].current = 1100000; // typed after the month end
+  snap4.prices.push({ _row: 5, date: new Date(2026, 10, 2), 'inv id': 'INV-0002', price: 1100000 });
   const trim = archiveTrimPlan_(snap4, new Date(2026, 10, 1));
-  t('archive trim', [trim.removeTrx, trim.removeSales, trim.invChanges], [[9], [3], { 3: { 'Quantity': 2, 'Status': 'Holding' } }]);
+  t('archive trim (a price typed after the month end goes back to the month-end price)',
+    [trim.removeTrx, trim.removeSales, trim.removePrices, trim.invChanges],
+    [[9], [3], [5], { 3: { 'Quantity': 2, 'Status': 'Holding', 'Current Price': 1010000, 'Last Price Update': new Date(2026, 9, 30, 12, 0) } }]);
+  t('month-end snapshot: held purchases at the last price up to the month end (sold-out one left out)',
+    plan.snapshotRows.map(function (r) { return [r.invId, r.price, r.qty, r.value, r.date.getDate()]; }),
+    [['INV-0002', 1010000, 2, 2020000, 31]]);
+  t('Category_History rows (expense and income per category, shared rule)', plan.categoryRows,
+    [{ type: 'Expense', category: 'Food', amount: 100000 }, { type: 'Income', category: 'Salary', amount: 5000000 }]);
   // Which month may be closed
   const nov2 = new Date(2026, 10, 2, 9), nov30 = new Date(2026, 10, 30, 18);
   t('October can be closed on 2 Nov', closingBlocker_(2026, 9, snap.trx, {}, nov2), '');
@@ -1327,7 +1392,7 @@ function testClosing() {
     const m = parseMonthArg_(s, nov2);
     return m ? m.year + '-' + (m.month + 1) : null;
   }), ['2026-10', '2026-10', '2025-12', '2026-10', '2026-10', '2026-9', null]);
-  console.log((pass === 15 ? 'PASS' : 'FAIL') + ': testClosing ' + pass + '/15');
+  console.log((pass === 17 ? 'PASS' : 'FAIL') + ': testClosing ' + pass + '/17');
 }
 
 function testReport() {
@@ -1350,7 +1415,7 @@ function testReport() {
   t('investments', [r.investments.invested, r.investments.sold, r.investments.value, r.investments.realized, r.investments.change],
     [1000000, 1200000, 2000000, 200000, 500000]);
   t('net worth = cash + investments + piutang − hutang', r.netWorth, 5600000 + 210000 + 2000000 + 300000 - 80300);
-  t('budgets from the Categories tab', r.budgets, [{ name: 'Food', budget: 1000000, spent: 100000 }]);
+  t('budgets from the Categories tab', r.budgets, [{ name: 'Food', budget: 1000000, spent: 100000, remaining: 900000, status: 'Under' }]);
   t('by person', r.users.map(function (u) { return [u.name, u.income, u.expense]; }), [['Daniel', 0, 100000], ['Partner', 5000000, 0]]);
   const text = formatReportText_(r, true, 'closed', 'https://x');
   t('chat text: spoilers, vs last month, archive link', [/<tg-spoiler>Rp5\.000\.000<\/tg-spoiler>/.test(text), /income ▲25%/.test(text),
@@ -1358,5 +1423,63 @@ function testReport() {
   t('Report tab rows have 4 columns', reportSheetRows_(r).every(function (x) { return x.length === 4; }), true);
   const row = reportRowValues_(r, 'Closed', '', 'L', '');
   t('Monthly Report row', [row['Month Key'], row['Net Worth']], [202610, 8029700]);
-  console.log((pass === 12 ? 'PASS' : 'FAIL') + ': testReport ' + pass + '/12');
+
+  // Wallet / wallet-group filter
+  const fw = snap.wallets.map(function (w) { return Object.assign({}, w); });
+  fw[1].group = 'Spending'; fw[1].groups = ['Spending', 'E-Wallet']; // GoPay is in two groups
+  const nov2 = new Date(2026, 10, 2, 9);
+  const pa = function (s) {
+    const x = parseReportArgs_(s, fw, nov2);
+    return x.error ? x.error + ':' + (x.word || '') : x.ym.year + '-' + (x.ym.month + 1) + (x.filter ? ' ' + x.filter.label + '=' + x.filter.wallets.join('+') : '');
+  };
+  t('report args: filter before / after the month, groups, unknown words',
+    ['', 'oktober 2026', 'bca', 'BCA oktober 2026', 'oktober 2026 spending', 'e-wallet okt', 'xyz oktober', '13 2026'].map(pa),
+    ['2026-11', '2026-10', '2026-11 BCA=BCA', '2026-10 BCA=BCA', '2026-10 Spending=BCA+GoPay', '2026-10 E-Wallet=GoPay',
+      'filter:xyz', 'month:']);
+  const rb = buildReportData_(src, 2026, 9, new Date(2026, 10, 1), resolveReportFilter_('bca', fw));
+  t('filtered by wallet: only its rows; transfers in/out listed, never income/expense',
+    [rb.income, rb.expense, rb.count, rb.wallets.map(function (w) { return [w.name, w.start, w.end]; }), rb.transfers],
+    [5000000, 100000, 9, [['BCA', 1000000, 5600000]],
+      [{ name: 'BCA → GoPay', amount: 200000 }, { name: 'BCA → IPOT', amount: 1000000 }, { name: 'IPOT → BCA', amount: 1200000 }]]);
+  const rg = buildReportData_(src, 2026, 9, new Date(2026, 10, 1), resolveReportFilter_('Spending', fw));
+  const rgo = buildReportData_(src, 2026, 9, new Date(2026, 10, 1), resolveReportFilter_('gopay', fw));
+  t('filtered by group: a transfer inside the group is not listed; one subtotal', [rg.income, rg.expense, rg.groups.map(function (g) { return [g.name, g.end]; }),
+    rg.transfers.map(function (x) { return x.name; }), rgo.income, rgo.adjustments, rgo.transfers],
+    [5000000, 100000, [['Spending', 5810000]], ['BCA → IPOT', 'IPOT → BCA'], 0, 10000, [{ name: 'BCA → GoPay', amount: 200000 }]]);
+  const ft = formatReportText_(rb, false, 'live', '');
+  const fRows = reportSheetRows_(rb);
+  t('filtered text: says so, no debts / investments / net worth / budgets / vs last month',
+    [/Filtered: BCA/.test(ft), /full \/report/.test(ft), /Net worth|Piutang|Investments|Budgets|vs Sep/.test(ft),
+      fRows[1][1], fRows.some(function (x) { return x[0] === 'Net worth' || x[0] === 'Budget'; })],
+    [true, true, false, 'Filtered: BCA', false]);
+
+  // Investments: opening per category from Price_History Month-End rows of the previous month's last day
+  const isrc = Object.assign({}, src, { investments: src.investments.map(function (x) { return Object.assign({}, x); }) });
+  isrc.investments[1].current = 1050000; // Emas: 2 g, cost 2.000.000, value 2.100.000
+  const pr = function (date, id, asset, value, me) { return { date: date, 'inv id': id, 'asset name': asset, price: 0, value: value, source: 'Closing', 'month-end': me }; };
+  isrc.prices = [pr(new Date(2026, 8, 30), 'INV-0002', 'Antam', 1900000, 'Yes'), pr(new Date(2026, 8, 30), 'INV-9999', 'BBCA', 300000, 'Yes'),
+    pr(new Date(2026, 8, 29), 'INV-0002', 'Antam', 999, 'Yes'), pr(new Date(2026, 8, 30), 'INV-0002', 'Antam', 999, '')];
+  const ri = buildReportData_(isrc, 2026, 9, new Date(2026, 10, 1)).investments;
+  t('investments: opening / ending / change / unrealized % per category (sold-out category kept)',
+    [ri.opening, ri.value, ri.change, ri.unrealized, ri.unrealizedPct, ri.categories.map(function (c) { return [c.name, c.opening, c.value, c.change, c.unrealized, c.unrealizedPct]; })],
+    [2200000, 2100000, 600000, 100000, 0.05, [['Emas', 1900000, 2100000, 200000, 100000, 0.05], ['Saham', 300000, 0, -300000, 0, null]]]);
+  const it = formatReportText_(buildReportData_(isrc, 2026, 9, new Date(2026, 10, 1)), false, 'closed', '');
+  t('investments text', [/opening Rp2\.200\.000 → ending Rp2\.100\.000 · unrealized \+Rp100\.000 \(\+5%\)/.test(it),
+    /Emas Rp1\.900\.000 → Rp2\.100\.000 \(\+Rp200\.000\) · unrealized \+Rp100\.000 \(\+5%\)/.test(it)], [true, true]);
+  const nt = formatReportText_(r, false, 'closed', ''); // no Month-End rows: opening = last month's Portfolio Value, categories "—"
+  t('investments without Month-End rows', [r.investments.opening, /Emas — → Rp2\.000\.000 \(—\)/.test(nt),
+    reportSheetRows_(r).filter(function (x) { return x[1] === 'Emas'; })[0][3]], [1500000, true, 'opening —, change —, unrealized Rp0 (+0%)']);
+
+  // Budgets: remaining (negative = over) and Under / At / Over
+  const bsrc = Object.assign({}, src, { categories: [{ name: 'Food', type: 'Expense', budget: 50000 }, { name: 'Fun', type: 'Expense', budget: 0 }] });
+  const rbud = buildReportData_(bsrc, 2026, 9, new Date(2026, 10, 1));
+  const atSrc = Object.assign({}, src, { categories: [{ name: 'Food', type: 'Expense', budget: 100000 }] });
+  const bt = formatReportText_(rbud, false, 'closed', '');
+  t('budget: remaining and status', [rbud.budgets, buildReportData_(atSrc, 2026, 9, new Date(2026, 10, 1)).budgets[0].status,
+    /Food Rp100\.000 of Rp50\.000 \(200%\) · remaining −Rp50\.000 · Over ⚠️/.test(bt),
+    /remaining <tg-spoiler>Rp900\.000<\/tg-spoiler> · Under/.test(text),
+    reportSheetRows_(rbud).filter(function (x) { return x[0] === 'Budget'; })[0][3]],
+    [[{ name: 'Food', budget: 50000, spent: 100000, remaining: -50000, status: 'Over' }], 'At', true, true,
+      'of Rp50.000 (200%) · remaining −Rp50.000 · Over ⚠️']);
+  console.log((pass === 20 ? 'PASS' : 'FAIL') + ': testReport ' + pass + '/20');
 }

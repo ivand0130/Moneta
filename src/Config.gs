@@ -24,7 +24,8 @@ const PROP = {
   FAV_PROMPTS: 'FAV_PROMPTS',           // Latest favorite prompt message per favorite + chat
   OCR_QUEUE: 'OCR_QUEUE',               // Bill photos waiting to be read by the cleanup trigger
   OCR_RUNNING: 'OCR_RUNNING',           // Bill photos being read (a stuck one gets an error after 7 min)
-  CLOSING_JOB: 'CLOSING_JOB'            // A monthly closing waiting for / being run by the cleanup trigger (Closing.gs)
+  CLOSING_JOB: 'CLOSING_JOB',           // A monthly closing waiting for / being run by the cleanup trigger (Closing.gs)
+  CLOSING_HOLD: 'CLOSING_HOLD'          // A closing that stopped halfway: /closing waits until it is sorted out (Closing.gs)
 };
 
 /** Tab names in the main sheet. */
@@ -44,7 +45,8 @@ const TAB = {
   SETTINGS: 'Settings',
   LOGS: 'Logs',
   BUDGET_HISTORY: 'Budget_History',
-  CLOSED_HISTORY: 'Closed_History'    // debts / investments that closing moved out of the main sheet (Phase 8)
+  CLOSED_HISTORY: 'Closed_History',   // debts / investments that closing moved out of the main sheet (Phase 8)
+  CATEGORY_HISTORY: 'Category_History' // expense / income per category of each closed month (Dashboard trends)
 };
 
 /**
@@ -138,7 +140,8 @@ const SETTING_ROWS = [
   [SETTING.CLOSING_REMINDER_TIME, '18:00', 'Last day of the month: reminder to close the month.'],
   [SETTING.DEBT_DAYS_BEFORE_DUE, '3', 'Start reminding this many days before a due date.'],
   ['Main Sheet ID', '', 'Info only (written by the script). The real value is in Script Properties.'],
-  ['Archive Folder ID', '', 'Info only. Set with /setarchive (closing archives go there; a MonetaBot/Archive folder is made on the first closing).']
+  ['Archive Folder ID', '', 'Info only. Set with /setarchive (closing archives go there; a MonetaBot/Archive folder is made on the first closing).'],
+  ['Receipts Folder ID', '', 'Info only. Set with /setreceipts (bill photos go there; a MonetaBot/Receipts folder is made with the first photo).']
 ];
 
 /** The /saldo reply is deleted this many seconds after it's sent (fixed by the owner's choice). */

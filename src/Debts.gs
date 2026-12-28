@@ -74,6 +74,8 @@ function stepDebt_(p, ctx) {
   if (!ctx.debts) ctx.debts = loadDebts_(ctx.ss);
   const d = p.d;
   p.awaitText = null;
+  const notice = d.notice; // e.g. "amounts changed since the preview" (shown once, on the preview)
+  d.notice = null;
 
   if (d.amountOptions) {
     const rows = chunk_(d.amountOptions.map(function (v, i) { return btn_(p, formatRp_(v), 'dam', i); }), 2);
@@ -135,6 +137,7 @@ function stepDebt_(p, ctx) {
       return askDebtCategory_(p, ctx, d.overpay === 'income' ? 'Income' : 'Expense',
         'Which category is the extra ' + formatRp_(d.amount - owed) + '?', 'xc');
     }
+    d.shownExtra = Math.max(0, d.amount - owed); // the extra the preview shows; saveDebt_ re-checks it
     // Paying back a hutang is money out, so it counts as an Expense (owner, 2026-11-02). A split-bill hutang
     // already has its category (e.g. Food); otherwise ask. The preview has a 📂 Category button to change it.
     if (recs[0].type === 'Hutang' && !d.category) {
@@ -151,7 +154,7 @@ function stepDebt_(p, ctx) {
   if (d.kind !== 'convert' && !findWallet_(everydayWallets_(ctx.wallets, ctx.investmentGroups), d.wallet)) {
     return askDebtWallet_(p, ctx);
   }
-  showStep_(p, buildDebtPreview_(p, ctx), debtPreviewButtons_(p));
+  showStep_(p, buildDebtPreview_(p, ctx, notice ? notice + '\n\nSave?' : undefined), debtPreviewButtons_(p));
 }
 
 function findDebtById_(debts, id) {
@@ -171,7 +174,7 @@ function resolveDebtTarget_(p, ctx) {
   const debts = ctx.debts;
   if (d.recordIds && d.recordIds.length) {
     const recs = d.recordIds.map(function (id) { return findDebtById_(debts, id); });
-    if (recs.every(function (r) { return r && isOpenDebt_(r); })) {
+    if (recs.every(function (r) { return r && isOpenDebt_(r) && r.type === recs[0].type; })) {
       d.recordId = recs[0].id;
       d.recordType = recs[0].type;
       return true;
@@ -183,9 +186,15 @@ function resolveDebtTarget_(p, ctx) {
     const exact = findDebtById_(debts, d.id);
     if (!exact) return finishStep_(p, 'I can\'t find ' + escapeHtml_(d.id) + '. Use /open to see the open records.');
     if (!isOpenDebt_(exact)) {
-      return finishStep_(p, escapeHtml_(exact.id) + ' is already ' + escapeHtml_(exact.status) +
-        ' and can\'t be changed.' + (d.kind === 'add' ? ' To lend/borrow again, create a new one, e.g. <code>piutang 100rb ' +
-        escapeHtml_(exact.name) + '</code>.' : ''));
+      const closed = escapeHtml_(exact.id) + ' is already ' + escapeHtml_(exact.status) + ' and can\'t be changed.';
+      // Adding to a Paid/Converted record creates a new record instead (SPEC Section 7): offer it as a button.
+      if (d.kind === 'add' && d.amount && childrenOf_(debts, exact.id).length === 0) {
+        return showStep_(p, closed + ' Create a new ' + exact.type.toLowerCase() + ' for <b>' + escapeHtml_(exact.name) +
+          '</b> with ' + formatRp_(d.amount) + ' instead?',
+          [[btn_(p, '➕ Create new ' + exact.type + ' for ' + exact.name, 'closednew')], cancelRow_(p)]);
+      }
+      return finishStep_(p, closed + (d.kind === 'add' ? ' To lend/borrow again, create a new one, e.g. <code>' +
+        exact.type.toLowerCase() + ' 100rb ' + escapeHtml_(exact.name) + '</code>.' : ''));
     }
     const kids = childrenOf_(debts, exact.id).filter(isOpenDebt_);
     if (kids.length && d.kind === 'add') return pickDebt_(p, kids, 'Which person of ' + exact.id + '?');
@@ -201,6 +210,13 @@ function resolveDebtTarget_(p, ctx) {
     pool = pool.filter(function (x) {
       return names.indexOf(x.name.toLowerCase()) !== -1 && childrenOf_(debts, x.id).length === 0;
     });
+  }
+  // A payment is never spread over both hutang and piutang: ask which one.
+  if (d.kind === 'pay' && !d.debtType && pool.some(function (x) { return x.type !== pool[0].type; })) {
+    const sum = function (t) { return pool.filter(function (x) { return x.type === t; }).reduce(function (s, x) { return s + x.remaining; }, 0); };
+    return showStep_(p, escapeHtml_(d.name || '') + ' has both open piutang and hutang. Which is this payment for?',
+      [[btn_(p, '💵 Piutang · ' + formatRp_(sum('Piutang')), 'dt', 'Piutang')],
+       [btn_(p, '💸 Hutang · ' + formatRp_(sum('Hutang')), 'dt', 'Hutang')], cancelRow_(p)]);
   }
   if (pool.length === 1 || (pool.length > 1 && d.kind === 'pay')) {
     d.recordIds = sortForPayment_(pool).map(function (x) { return x.id; });
@@ -364,20 +380,21 @@ function buildDebtPreview_(p, ctx, footer) {
   const lines = d.ocrHeader ? [d.ocrHeader, ''] : []; // a GoPay Split Bill photo
   const dateLine = '📅 ' + formatDate_(d.date) + (d.note ? '\n📝 ' + escapeHtml_(d.note) : '');
   const newContacts = [];
+  const walletLabel = debtWalletLabel_(ctx, d.wallet); // "BCA (Spending)", like normal previews
   if (d.kind === 'new' && !d.group) {
     const piutang = d.debtType === 'Piutang';
     lines.push('🤝 <b>Preview · ' + d.debtType + '</b> (' + (piutang ? 'you lend' : 'you borrow') + ')',
-      escapeHtml_(d.name) + ' · <b>' + formatRp_(d.amount) + '</b> · ' + (piutang ? 'from ' : 'into ') + escapeHtml_(d.wallet),
+      escapeHtml_(d.name) + ' · <b>' + formatRp_(d.amount) + '</b> · ' + (piutang ? 'from ' : 'into ') + walletLabel,
       'Term: ' + d.term + (d.due ? ' · Due: ' + formatDate_(d.due) : (d.term === 'Long' ? '' : ' · No due date')),
       dateLine);
     if (!d.known) newContacts.push(d.name);
   } else if (d.kind === 'new') {
     lines.push('🤝 <b>Preview · Group ' + d.debtType.toLowerCase() + '</b> · <b>' + formatRp_(d.total) + '</b> from ' +
-      escapeHtml_(d.wallet));
+      walletLabel);
     d.people.forEach(function (x) { lines.push('• ' + escapeHtml_(x.name) + ': ' + formatRp_(x.amount)); if (!x.known) newContacts.push(x.name); });
     lines.push('Term: ' + d.term + (d.due ? ' · Due: ' + formatDate_(d.due) : ''), dateLine);
   } else if (d.kind === 'split') {
-    lines.push('🧾 <b>Preview · Split bill</b> · <b>' + formatRp_(d.total) + '</b>', '👛 Wallet: ' + escapeHtml_(d.wallet));
+    lines.push('🧾 <b>Preview · Split bill</b> · <b>' + formatRp_(d.total) + '</b>', '👛 Wallet: ' + walletLabel);
     if (d.me > 0) lines.push('• You: ' + formatRp_(d.me) + ' → Expense · ' + escapeHtml_(d.category) +
       ' <i>(' + (CATEGORY_HOW_LABEL[d.categoryHow] || 'you picked') + ')</i>');
     d.people.forEach(function (x) {
@@ -393,7 +410,7 @@ function buildDebtPreview_(p, ctx, footer) {
       const plan = allocatePayment_(recs, d.amount);
       lines.push('💸 <b>Preview · Payment</b> · ' + escapeHtml_(rec.name),
         (piutang ? escapeHtml_(rec.name) + ' pays you ' : 'You pay ' + escapeHtml_(rec.name) + ' ') + '<b>' + formatRp_(d.amount) +
-          '</b> · ' + (piutang ? 'into ' : 'from ') + escapeHtml_(d.wallet));
+          '</b> · ' + (piutang ? 'into ' : 'from ') + walletLabel);
       if (plan.parts.length > 1) lines.push('<i>Nearest due date first, then the oldest:</i>');
       plan.parts.forEach(function (x) {
         const after = x.rec.remaining - x.amount;
@@ -412,7 +429,7 @@ function buildDebtPreview_(p, ctx, footer) {
       }
     } else if (d.kind === 'add') {
       lines.push('➕ <b>Preview · Add to ' + escapeHtml_(rec.id) + '</b> (' + escapeHtml_(rec.name) + ')',
-        '+' + formatRp_(d.amount) + ' · ' + (piutang ? 'from ' : 'into ') + escapeHtml_(d.wallet),
+        '+' + formatRp_(d.amount) + ' · ' + (piutang ? 'from ' : 'into ') + walletLabel,
         'Remaining after: ' + formatRp_(rec.remaining + d.amount));
     } else {
       const targets = convertTargetsOf_(ctx.debts, recs);
@@ -426,8 +443,92 @@ function buildDebtPreview_(p, ctx, footer) {
     lines.push('📅 ' + formatDate_(d.date));
   }
   if (newContacts.length) lines.push('👤 New contact' + (newContacts.length > 1 ? 's' : '') + ': ' + escapeHtml_(newContacts.join(', ')));
+  const warnings = debtPreviewChecks_(p, ctx);
+  if (warnings.length) lines.push('', warnings.join('\n'));
   lines.push('', footer || 'Save?');
   return lines.join('\n');
+}
+
+/** "BCA (Spending)": the wallet with its group, escaped. */
+function debtWalletLabel_(ctx, name) {
+  const w = findWallet_(ctx.wallets, name);
+  return escapeHtml_(name || '') + (w && w.group ? ' (' + escapeHtml_(w.group) + ')' : '');
+}
+
+/**
+ * The Transactions rows this draft will write that move money, as
+ * { type, amount, wallet, note, delta } (delta = wallet change, + in / - out).
+ * Mirrors saveDebt_ so the preview warns about what will really be saved.
+ * Conversions move no money, so they have none.
+ */
+function debtPlannedRows_(p, ctx) {
+  const d = p.d;
+  const out = [];
+  const row = function (type, amount, delta, note) { out.push({ type: type, amount: amount, wallet: d.wallet, note: note, delta: delta }); };
+  if (d.kind === 'new' && !d.group) {
+    const piutang = d.debtType === 'Piutang';
+    row(d.debtType, d.amount, piutang ? -d.amount : d.amount, d.note || (piutang ? 'Lent to ' : 'Borrowed from ') + d.name);
+  } else if (d.kind === 'new') {
+    // The real note holds the new group ID, so only a typed note can match an earlier row.
+    d.people.forEach(function (x) { row(d.debtType, x.amount, d.debtType === 'Piutang' ? -x.amount : x.amount, d.note || null); });
+  } else if (d.kind === 'split') {
+    if (d.me > 0) row('Expense', d.me, -d.me, d.note || 'Split bill (my share)');
+    d.people.forEach(function (x) { row('Piutang', x.amount, -x.amount, 'Split bill: ' + (d.note || x.name)); });
+  } else if (d.kind === 'pay' || d.kind === 'add') {
+    const recs = (d.recordIds || []).map(function (id) { return findDebtById_(ctx.debts, id); }).filter(Boolean);
+    if (!recs.length) return out;
+    const rec = recs[0];
+    const piutang = rec.type === 'Piutang';
+    if (d.kind === 'add') {
+      row('Addition', d.amount, piutang ? -d.amount : d.amount, d.note || 'Added to ' + rec.id);
+      return out;
+    }
+    const plan = allocatePayment_(recs, d.amount);
+    plan.parts.forEach(function (x) {
+      row('Settlement', x.amount, piutang ? x.amount : -x.amount,
+        d.note || (piutang ? rec.name + ' paid back ' : 'Paid back ' + rec.name + ' ') + x.rec.id);
+    });
+    if (plan.extra > 0) { // the extra comes in (piutang) or goes out (hutang) whatever it becomes
+      const type = d.overpay === 'flip' ? (piutang ? 'Hutang' : 'Piutang') : (piutang ? 'Income' : 'Expense');
+      row(type, plan.extra, piutang ? plan.extra : -plan.extra, null);
+    }
+  }
+  return out;
+}
+
+/**
+ * The same warnings as normal previews (SPEC Section 14): large amount,
+ * possible duplicate, a wallet going negative, a future date. They never
+ * block saving.
+ */
+function debtPreviewChecks_(p, ctx) {
+  const d = p.d;
+  const out = [];
+  const total = d.kind === 'split' || (d.kind === 'new' && d.group) ? d.total : d.amount;
+  const large = getSettingInt_(SETTING.LARGE_AMOUNT);
+  if (large > 0 && total > large) out.push('⚠️ Large amount (over ' + formatRp_(large) + ').');
+  const planned = debtPlannedRows_(p, ctx);
+  const withNote = planned.filter(function (r) { return r.note !== null; });
+  if (withNote.length) {
+    const rows = loadTransactions_(ctx.ss);
+    const minutes = getSettingInt_(SETTING.DUPLICATE_MINUTES);
+    for (let i = 0; i < withNote.length; i++) {
+      const r = withNote[i];
+      const dup = findDuplicate_(rows, { type: r.type, amount: r.amount, note: r.note, date: d.date }, minutes);
+      if (dup) {
+        out.push('⚠️ Possible duplicate of ' + escapeHtml_(dup['trx id'] || 'an existing row') +
+          ' (same type, amount and name). Save it again?');
+        break;
+      }
+    }
+  }
+  const delta = planned.reduce(function (s, r) { return s + r.delta; }, 0);
+  const w = findWallet_(ctx.wallets, d.wallet);
+  if (w && delta < 0 && w.balance + delta < 0) {
+    out.push('⚠️ ' + escapeHtml_(w.name) + ' would go negative (' + formatRp_(w.balance + delta) + ').');
+  }
+  if (d.date > Date.now() + 60000) out.push('⚠️ This date is in the future.');
+  return out;
 }
 
 /** A convert on a group parent converts every open sub-record. */
@@ -475,9 +576,18 @@ function debtCallback_(p, action, arg, user) {
       break;
     }
     case 'op': d.overpay = arg; break;
+    case 'dt': d.debtType = arg === 'Hutang' ? 'Hutang' : 'Piutang'; d.recordIds = null; break; // pay: hutang or piutang
     case 'newrec': // "No open record — create a new one"
       Object.assign(d, { kind: 'new', group: false, recordId: null, recordIds: null });
       break;
+    case 'closednew': { // "add PTG-001 …" but PTG-001 is Paid/Converted → a new record for the same person
+      const old = findDebtById_(ctx.debts, d.id);
+      if (!old) return finishStep_(p, 'I can\'t find ' + escapeHtml_(d.id || '') + '. Use /open to see the open records.');
+      const contact = findContact_(ctx.contacts || [], old.name);
+      Object.assign(d, { kind: 'new', group: false, recordId: null, recordIds: null, recordType: null, id: null,
+        debtType: old.type, name: contact ? contact.name : old.name, known: !!contact, term: d.term || 'Short' });
+      break;
+    }
     case 'term': d.term = d.term === 'Long' ? 'Short' : 'Long'; if (d.term === 'Long') d.due = null; break;
     case 'nodue': d.due = null; break;
     case 'e':
@@ -597,6 +707,8 @@ function saveDebt_(p, ctx, user) {
   const newContacts = [];
   let text = '';
   let touchedIds = null; // records a payment actually reached
+  let recheck = false;    // amounts changed since the preview: nothing written, preview shown again
+  let fresh = null;       // debt records read inside the lock
 
   withScriptLock_(function () {
     if (d.kind === 'new' && !d.group) {
@@ -638,7 +750,7 @@ function saveDebt_(p, ctx, user) {
       text = '✅ Saved split bill (' + link + '): ' + (d.me > 0 ? 'your share ' + formatRp_(d.me) + ' + ' : '') +
         created.length + ' piutang (' + created.join(', ') + ').';
     } else {
-      const all = loadDebts_(ss);
+      const all = fresh = loadDebts_(ss);
       const recs = d.recordIds.map(function (id) { return findDebtById_(all, id); });
       if (recs.some(function (r) { return !r || !isOpenDebt_(r); })) {
         text = '⚠️ ' + escapeHtml_(d.recordIds.join(', ')) + ' is no longer open. Nothing was saved.';
@@ -648,6 +760,12 @@ function saveDebt_(p, ctx, user) {
       const piutang = rec.type === 'Piutang';
       if (d.kind === 'pay') {
         const plan = allocatePayment_(recs, d.amount); // nearest due date first, then the oldest
+        // Save only what the preview showed: same extra, an extra with a known destination, one debt type.
+        if (plan.extra !== (d.shownExtra || 0) || (plan.extra > 0 && d.overpay !== 'flip' && !d.extraCategory) ||
+            recs.some(function (r) { return r.type !== rec.type; })) {
+          recheck = true;
+          return;
+        }
         const spends = piutang ? [] : plan.parts; // a hutang payment is money out → also my Expense
         const link = plan.parts.length > 1 || plan.extra > 0 || spends.length ? nextId_(trxSheet, 'Link ID', 'LNK') : '';
         plan.parts.forEach(function (x) {
@@ -679,19 +797,25 @@ function saveDebt_(p, ctx, user) {
           note: d.note || 'Added to ' + rec.id }, '');
         text = '✅ Added ' + formatRp_(d.amount) + ' to <b>' + rec.id + '</b>.';
       } else {
+        // Checked before anything is written, so a missing column can't leave half a conversion.
+        if (getHeaderMap_(debtSheet)['converted trx'] === undefined) {
+          text = '⚠️ The Hutang_Piutang tab has no "Converted Trx" column. Nothing was saved. ' +
+            'Please run <code>upgradeSheets</code> from the Apps Script editor, then try again.';
+          return;
+        }
         const targets = convertTargetsOf_(all, recs);
-        const convCol = getHeaderMap_(debtSheet)['converted trx'];
         const link = targets.length > 1 ? nextId_(trxSheet, 'Link ID', 'LNK') : '';
+        const convById = {};
         targets.forEach(function (x) {
-          const id = trx({ type: piutang ? 'Expense' : 'Income', direction: 'None', amount: x.remaining, debtId: x.id,
+          convById[x.id] = trx({ type: piutang ? 'Expense' : 'Income', direction: 'None', amount: x.remaining, debtId: x.id,
             category: d.category, categoryHow: d.categoryHow || 'chosen', wallet: x.wallet || rec.wallet,
             note: 'Converted ' + x.id + ' (' + x.name + ')' }, link);
-          debtSheet.getRange(x.row, convCol + 1).setValue(id);
         });
         // A converted group parent lists its sub-records' conversions too.
         recs.forEach(function (r) {
-          if (targets.indexOf(r) === -1) debtSheet.getRange(r.row, convCol + 1).setValue(saved.join(', '));
+          if (targets.indexOf(r) === -1) convById[r.id] = saved.join(', ');
         });
+        setColumnById_(debtSheet, 'Debt ID', 'Converted Trx', convById); // one batched write
         text = '✅ <b>' + recs.map(function (r) { return r.id; }).join(', ') + '</b> converted → ' + saved.join(', ') +
           ' (' + (piutang ? 'Expense' : 'Income') + ', ' + escapeHtml_(d.category) + ', ' +
           formatRp_(entries.reduce(function (s, e) { return s + e.amount; }, 0)) + ').';
@@ -699,6 +823,11 @@ function saveDebt_(p, ctx, user) {
     }
   });
 
+  if (recheck) { // nothing was written: show the preview again with today's amounts
+    ctx.debts = fresh;
+    d.notice = '⚠️ Amounts changed since the preview — please check again.';
+    return stepDebt_(p, ctx);
+  }
   newContacts.forEach(function (n) { addContact_(ss, n, []); });
   if (newContacts.length) text += '\n👤 Added to Contacts: ' + escapeHtml_(newContacts.join(', ')) + '.';
   if ((d.kind === 'pay' || d.kind === 'add') && d.recordIds) {
@@ -744,6 +873,12 @@ function debtUndoPlan_(ss, groupRows, allRows) {
     return { blocked: 'That entry created ' + creations.join(', ') + ', which already has later entries (' +
       later.map(function (r) { return r['trx id']; }).join(', ') + '). Undo those first.' };
   }
+  if (reopen.length) { // checked before any Transactions row is deleted
+    const debtSheet = ss.getSheetByName(TAB.DEBTS);
+    if (debtSheet === null || getHeaderMap_(debtSheet)['converted trx'] === undefined) {
+      return { blocked: 'The Hutang_Piutang tab has no "Converted Trx" column. Please run upgradeSheets from the Apps Script editor first.' };
+    }
+  }
   if (creations.length === 0) return { deleteDebts: [], reopen: reopen };
   // Group parents go too when all of their sub-records are deleted.
   const debts = loadDebts_(ss);
@@ -764,15 +899,13 @@ function applyDebtUndo_(ss, plan) {
   withScriptLock_(function () {
     const sheet = ss.getSheetByName(TAB.DEBTS);
     const debts = loadDebts_(ss);
-    const convCol = getHeaderMap_(sheet)['converted trx'];
+    const clear = {};
     plan.reopen.forEach(function (id) {
       const rec = findDebtById_(debts, id);
-      if (rec) sheet.getRange(rec.row, convCol + 1).setValue('');
-      if (rec && rec.parent) {
-        const parent = findDebtById_(debts, rec.parent);
-        if (parent) sheet.getRange(parent.row, convCol + 1).setValue('');
-      }
+      if (rec) clear[rec.id] = '';
+      if (rec && rec.parent) clear[rec.parent] = '';
     });
+    if (Object.keys(clear).length) setColumnById_(sheet, 'Debt ID', 'Converted Trx', clear); // one batched write
     debts.filter(function (x) { return plan.deleteDebts.indexOf(x.id) !== -1; })
       .sort(function (a, b) { return b.row - a.row; })
       .forEach(function (x) { sheet.deleteRow(x.row); });

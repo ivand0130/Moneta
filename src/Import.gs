@@ -283,7 +283,7 @@ function importTexts_(sheet, keyHeader, headers) {
   });
 }
 
-/** One Closed Monthly Report row per old month, linking to the History spreadsheet. */
+/** One Closed Monthly Report row per old month, linking to the History spreadsheet, plus its Category_History rows. */
 function fillClosedMonths_(main, history, data) {
   const src = collectReportSource_(history);
   const link = history.getUrl();
@@ -297,7 +297,18 @@ function fillClosedMonths_(main, history, data) {
     return v;
   });
   writeRowsByHeaders_(main.getSheetByName(TAB.REPORT), 2, rows);
+  writeRowsByHeaders_(main.getSheetByName(TAB.CATEGORY_HISTORY), 2, importCategoryHistory_(src.trx, keys));
   SpreadsheetApp.flush();
+}
+
+/** Category_History rows of the old months (the Dashboard's category trends); pure, tested by testImport. */
+function importCategoryHistory_(trx, keys) {
+  return keys.reduce(function (out, key) {
+    const ym = monthOfKey_(key);
+    return out.concat(categoryTotals_(trx, new Date(ym.year, ym.month, 1), new Date(ym.year, ym.month + 1, 1)).map(function (c) {
+      return { 'Month Key': key, 'Month': monthLabel_(ym.year, ym.month, false), 'Category': c.category, 'Type': c.type, 'Amount': c.amount };
+    }));
+  }, []);
 }
 
 /** Compares what the sheet itself calculates with the expected numbers; throws (before switching) when anything differs. */

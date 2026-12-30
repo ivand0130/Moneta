@@ -116,7 +116,7 @@ Still to change in code that is already built:
 - Phase 2 (core logging: income, expense, transfer)
   - Parser.gs (pure, tested): amounts 50000 / 50.000 / 50,000 / Rp50.000 /
     50k / 50rb / 50 rb / 50ribu / 1.5jt / 1,5jt / 2jt / 2 juta; unclear
-    amounts (2.00.000, 1,5,000, 50.5rb, 1.5, 1.250jt, bare "50") return
+    amounts (2.00.000, 1,5,000, 19.2, 1.5, 1.250jt, bare "50") return
     options to pick; dates kemarin/kmrn/kmarin/kemaren/yesterday, hari ini,
     N hari lalu / N days ago, dd/mm(/yyyy), dd-mm, "20 sep", "tgl 10" =
     nearest past 10th (confirmed by the user); #category (exact or unique
@@ -700,6 +700,9 @@ Still to change in code that is already built:
   Favorite ID (one per Link ID) and Last Skipped in the month
 
 ## Notes / decisions made during build
+- Owner decision 2026-12-30: a decimal needs a unit (k, rb or jt). "19.2" is
+  never assumed to be 19.200 (the bot asks); "19.2rb" / "50.5rb" are clear and
+  no longer asked about. Not yet deployed: needs clasp push + a new version
 - Formulas written by script must be written while the sheet locale is
   en_US (comma syntax); in id_ID they are a parse error. Template is built
   in en_US and switched to id_ID at the end; Sheets converts parsed formulas

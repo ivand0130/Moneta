@@ -201,13 +201,19 @@ function testParser() {
     ['50ribu makan', { amount: 50000 }],
     ['2.5rb admin', { amount: 2500, category: 'Admin & Bank Fees' }],
     ['1.500rb laptop', { amount: 1500000 }],
+    // A decimal with a unit is clear, so it isn't asked about
+    ['50.5rb makan', { amount: 50500, amountOptions: null }],
+    ['19.2rb kopi', { amount: 19200, amountOptions: null }],
+    ['19,2k kopi', { amount: 19200, amountOptions: null }],
+    ['19.2 rb kopi', { amount: 19200, note: 'kopi' }],
+    ['19.2jt mobil', { amount: 19200000 }],
     ['makan 2 porsi 50rb', { amount: 50000, note: 'makan 2 porsi' }],
     // Ambiguous amounts → options to choose from
     ['2.00.000 makan', { ok: true, amount: null, amountOptions: [200000], amountReason: 'format' }],
     ['1,5,000 makan', { amount: null, amountOptions: [15000] }],
-    ['50.5rb makan', { amount: null, amountOptions: [50500], amountReason: 'decimal' }],
     ['makan 50', { amount: null, amountOptions: [50000, 50], amountReason: 'small' }],
     ['1.5 makan', { amount: null, amountOptions: [1500, 1500000], amountReason: 'no_unit' }],
+    ['19.2 kopi', { amount: null, amountOptions: [19200, 19200000], amountReason: 'no_unit' }],
     ['1.250jt mobil', { amount: null, amountOptions: [1250000, 1250000000] }],
     // Errors
     ['hello', { ok: false, error: 'no_amount' }],

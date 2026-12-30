@@ -347,8 +347,7 @@ function askDateConfirm_(p) {
 const AMOUNT_REASONS = {
   small: 'has no unit',
   no_unit: 'has a decimal but no unit (rb or jt?)',
-  format: "doesn't look like a normal amount",
-  decimal: 'has a decimal'
+  format: "doesn't look like a normal amount"
 };
 
 function askAmount_(p) {

@@ -109,8 +109,7 @@ function parseAmountToken_(token) {
     }
     const value = Math.round(Number(intPart + '.' + frac) * mult);
     if (Math.abs(Number(intPart + '.' + frac) * mult - value) > 1e-6) return unclear('format', [value]);
-    if (mult === 1000 && Number(intPart) >= 10) return unclear('decimal', [value]);  // "50.5rb"
-    return ok(value, true);
+    return ok(value, true);  // "2.5rb", "19.2rb", "1.5jt": the unit makes it clear
   }
   const grouped = oneKindOfSep && groups.slice(1).every(function (g) { return g.length === 3; });
   return grouped ? ok(digitsOnly * mult, true) : unclear('format', [digitsOnly * mult]);

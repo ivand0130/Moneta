@@ -557,8 +557,10 @@ only when the image is a GoPay Split Bill.)
 The bot must ask me questions instead of guessing when:
 - The input format is unclear or the amount can't be read
   → reply with the correct format and an example
-- The number format is wrong or ambiguous (e.g. "2.00.000", "1,5,000", "50.5rb")
+- The number format is wrong or ambiguous (e.g. "2.00.000", "1,5,000")
   → show how it was read and ask me to confirm or re-enter
+- A decimal has no unit (e.g. "19.2", "1.5") → never assume; ask which amount
+  I meant. With k, rb or jt it is clear ("19.2rb" = Rp19.200), so don't ask
 - A required parameter is missing → ask for the missing part
 - The category or wallet was mapped automatically → show it in the preview
 - No wallet mapping exists → ask me to choose a wallet

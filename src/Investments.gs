@@ -499,7 +499,8 @@ function parseInvestment_(text, ctx) {
     fee: nums.fee || 0, all: nums.all, bare: nums.bare, plain: nums.plain, platform: platform,
     wallet: wallet && wallet.wallets.length === 1 ? wallet.wallets[0].name : null,
     walletChoices: wallet && wallet.wallets.length > 1 ? wallet.wallets.map(function (w) { return w.name; }) : null,
-    date: dateResult.date || new Date(now.getTime()), dateGiven: !!dateResult.date
+    date: dateResult.date || new Date(now.getTime()), dateGiven: !!dateResult.date,
+    dateOptions: dateResult.dateOptions || null, dateText: dateResult.text || ''
   };
   if (kind === 'sell' && !asset) {
     // A category with exactly one held asset ("jual emas 1gr …") is fine.
@@ -835,6 +836,7 @@ function lastSourceFor_(investments, asset, invWallet) {
 function advanceBuy_(p, ctx) {
   const d = p.d;
   p.awaitText = null;
+  if (d.dateOptions) return askInvDate_(p);
   const invWallets = ctx.wallets.filter(function (w) { return w.type === 'Investment' && w.active !== false; });
   if (!d.invWallet || !findWallet_(invWallets, d.invWallet)) {
     const choices = (d.invWalletChoices || []).map(function (n) { return findWallet_(invWallets, n); }).filter(Boolean);
@@ -900,6 +902,12 @@ function invSummaryLine_(d) {
   return '📈 ' + (d.mode === 'sell' ? 'Sell ' : 'Buy ') + escapeHtml_(d.asset) + (d.qty !== null ? ' · ' + formatQty_(d.qty, d.unit) : '');
 }
 
+/** A date without a year that could be two dates: which one? */
+function askInvDate_(p) {
+  const q = dateQuestion_(p);
+  showStep_(p, invSummaryLine_(p.d) + '\n' + q.text, [q.buttons, cancelRow_(p)]);
+}
+
 function askInvNumbers_(p) {
   const d = p.d;
   const u = unitLabel_(d.unit);
@@ -954,6 +962,7 @@ function buildBuyPreview_(d, ctx) {
   if (d.platform) lines.push('🏦 ' + escapeHtml_(d.platform));
   lines.push('📅 ' + formatDate_(d.date));
   const warn = [];
+  if (futureDateWarning_(d.date)) warn.push(futureDateWarning_(d.date));
   const w = findWallet_(ctx.wallets, d.wallet);
   if (w && w.balance - cost < 0) warn.push('⚠️ ' + escapeHtml_(d.wallet) + ' would go negative (' + formatRp_(w.balance - cost) + ').');
   const large = getSettingInt_(SETTING.LARGE_AMOUNT);
@@ -974,6 +983,7 @@ function buildBuyPreview_(d, ctx) {
 function advanceSell_(p, ctx) {
   const d = p.d;
   p.awaitText = null;
+  if (d.dateOptions) return askInvDate_(p);
   const all = ctx.investments.filter(function (x) { return x.asset.toLowerCase() === d.asset.toLowerCase() && x.holding; });
   if (all.length === 0) return finishStep_(p, invErrorText_({ error: 'inv_nothing_held', asset: d.asset }));
   // Held in several investment wallets → sell from one of them (📈 From).
@@ -1084,7 +1094,9 @@ function buildSellPreview_(d, parts, held) {
   lines.push('👛 ' + escapeHtml_(d.invWallet) + ' → ' + escapeHtml_(d.wallet) + ' <b>' + formatRpSigned_(d.total - fee) + '</b>' +
     (d.walletHow === 'last' ? ' <i>(last used)</i>' : d.walletHow === 'only' ? ' <i>(your only investment wallet)</i>' : ''));
   lines.push('💹 Realized gain: <b>' + formatRpSigned_(Math.round(gain)) + '</b>');
-  lines.push('📅 ' + formatDate_(d.date), '', 'Save?');
+  lines.push('📅 ' + formatDate_(d.date));
+  if (futureDateWarning_(d.date)) lines.push(futureDateWarning_(d.date));
+  lines.push('', 'Save?');
   return lines.join('\n');
 }
 
@@ -1121,7 +1133,8 @@ function invCallback_(p, action, arg, user) {
     case 'ed':
       p.awaitText = 'date';
       return showStep_(p, invSummaryLine_(d) + '\n' + EDIT_PROMPTS.date, [cancelRow_(p)]);
-    case 'today': d.date = Date.now(); break;
+    case 'dok': confirmDate_(d, arg); break;
+    case 'today': useToday_(d); break;
     case 'sa': d.all = true; d.qty = null; break;
     case 'sp': {
       const rows = ctx.investments.filter(function (x) { return x.asset === d.asset && x.holding && (!d.invWallet || x.invWallet === d.invWallet); });
@@ -1157,9 +1170,7 @@ function handleInvText_(p, message) {
   const text = String(message.text).trim();
   const tokens = tokenize_(text);
   if (p.awaitText === 'date') {
-    const date = parseDateOnly_(text, new Date());
-    if (date === null) return sendMessage(p.chatId, "I couldn't read that date. Try <code>kemarin</code> or <code>20/09</code>.");
-    d.date = date.getTime();
+    if (!setTypedDate_(d, text, new Date())) return sendMessage(p.chatId, "I couldn't read that date. Try <code>kemarin</code> or <code>20/09</code>.");
   } else {
     const nums = readInvNumbers_(tokenize_(normalizeInvText_(text)));
     const loose = nums.plain.concat(nums.bare);

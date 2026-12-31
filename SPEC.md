@@ -100,6 +100,12 @@ The bot must support these inputs:
 - Support both slash commands and natural-language style
 - Transaction date is optional; if empty, date = today
   (e.g. "50rb bensin kemarin" or "50rb bensin 20/09" should also work)
+- Future dates are allowed ("besok" / "tomorrow", "01/01/2027"); the preview
+  warns that the date is in the future. The wallet balance changes on saving
+- A date without a year is never assumed when two years are possible: if it is
+  still ahead this year, or comes back within 31 days ("1/1" on 31 Dec), the
+  bot asks which date I meant. A date that already passed ("20/09" in
+  December) is this year's
 
 ## 5. Category Mapping
 - Every Income and Expense transaction (including expense portions of

@@ -229,7 +229,13 @@ function testParser() {
     ['50rb makan 20/09/2025', { date: '2025-9-20' }],
     ['50rb makan 20-09', { date: '2026-9-20' }],
     ['50rb makan tgl 20 sep', { date: '2026-9-20', note: 'makan' }],
-    ['50rb makan 5 okt', { date: '2025-10-5' }],
+    ['50rb makan besok', { date: '2026-9-26', dateNeedsConfirm: false, note: 'makan' }],
+    ['50rb makan tomorrow', { date: '2026-9-26', note: 'makan' }],
+    // No year and two dates possible → asked, never assumed
+    ['50rb makan 5 okt', { dateNeedsConfirm: true, dateText: '5 okt', note: 'makan',
+      dateOptions: [new Date(2025, 9, 5, 10, 30).getTime(), new Date(2026, 9, 5, 10, 30).getTime()] }],
+    ['50rb makan 5 okt 2026', { date: '2026-10-5', dateNeedsConfirm: false, dateOptions: null }],
+    ['50rb makan 20/09', { dateNeedsConfirm: false, dateOptions: null }],
     ['50rb makan 2 hari lalu', { date: '2026-9-23', note: 'makan' }],
     ['50rb makan 3 days ago', { date: '2026-9-22' }],
     // Wallets
@@ -317,11 +323,21 @@ function testParser() {
     if (checkCase_(c[0], parseTransaction_(c[0], ctx), c[1])) pass++;
   });
   // Edit → Date step
-  if (checkCase_('parseDateOnly_ kemarin', { v: parseDateOnly_('kemarin', ctx.now) }, { v: '2026-9-24' })) pass++;
+  if (checkCase_('parseDateOnly_ kemarin', { v: parseDateOnly_('kemarin', ctx.now).date }, { v: '2026-9-24' })) pass++;
   if (checkCase_('parseDateOnly_ rejects extra words', { v: parseDateOnly_('kemarin sore', ctx.now) }, { v: null })) pass++;
-  if (checkCase_('parseDateOnly_ bare day', { v: parseDateOnly_('10', ctx.now) }, { v: '2026-9-10' })) pass++;
+  if (checkCase_('parseDateOnly_ bare day', { v: parseDateOnly_('10', ctx.now).date }, { v: '2026-9-10' })) pass++;
   if (checkCase_('nearest past day across new year', { v: nearestPastDay_(10, new Date(2026, 0, 5)) }, { v: '2025-12-10' })) pass++;
-  const total = cases.length + 4;
+  // 31 Dec: "1/1" is asked (this year or tomorrow), "20/09" is clearly this year's, "besok" is next year
+  const nye = Object.assign({}, ctx, { now: new Date(2026, 11, 31, 10, 0) });
+  if (checkCase_('31 Dec: 1/1 → which year?', { v: parseTransaction_('50rb makan 1/1', nye).dateOptions },
+    { v: [new Date(2026, 0, 1, 10, 0).getTime(), new Date(2027, 0, 1, 10, 0).getTime()] })) pass++;
+  if (checkCase_('31 Dec: 20/09 is not asked', parseTransaction_('50rb makan 20/09', nye), { date: '2026-9-20', dateOptions: null })) pass++;
+  if (checkCase_('31 Dec: besok', parseTransaction_('50rb makan besok', nye), { date: '2027-1-1', dateNeedsConfirm: false })) pass++;
+  // The answer to "which year?"
+  const draft = { date: 1, dateOptions: [1, 2], dateNeedsConfirm: true };
+  confirmDate_(draft, '1');
+  if (checkCase_('picked year is used', draft, { date: 2, dateOptions: null, dateNeedsConfirm: false })) pass++;
+  const total = cases.length + 8;
   console.log((pass === total ? 'PASS' : 'FAIL') + ': testParser ' + pass + '/' + total);
   return pass === total;
 }
@@ -1096,6 +1112,8 @@ function testOcr() {
     '', ctx, now).d;
   t('low confidence (< 80%) warnings for total and date', low.ocrWarnings.length, 2);
   const many = buildReceiptDraft_(normalizeOcr_({ merchant: 'Resto', subtotal: 100000, tax: 11000, total: 121000 }), '', ctx, now).d;
+  const capYear = buildReceiptDraft_(receipt, 'BCA 5 okt', ctx, now).d;
+  t('caption date without a year → asked', [capYear.dateNeedsConfirm, capYear.dateOptions.length], [true, 2]);
   t('several totals → asked', [many.amount, many.amountOptions], [null, [121000, 111000]]);
   t('caption with an unknown tag keeps the receipt', buildReceiptDraft_(receipt, '#zzz', ctx, now).d.unknownTag, 'zzz');
   const kw = buildReceiptDraft_(normalizeOcr_({ merchant: 'Apotek K-24', items: ['obat batuk'], total: 30000 }), '', ctx, now).d;
@@ -1142,7 +1160,7 @@ function testOcr() {
   const s4 = normalizeOcr_(parseOcrText_(['BANG ALI SIMP', '29 Oct 2026', 'Total amount Rp400.400', '9 members', 'MGNKS KRR +1 Rp80.300']
     .concat(others.map(function (s) { return s[0] + ' ' + rp(s[1]); })).join('\n')));
   t('rules: avatar initials on the first row (one line per row) → Me', [s4.participants.length, s4.participants[0].name], [9, 'Me']);
-  console.log((pass === 34 ? 'PASS' : 'FAIL') + ': testOcr ' + pass + '/34');
+  console.log((pass === 35 ? 'PASS' : 'FAIL') + ': testOcr ' + pass + '/35');
 }
 
 // ---------------------------------------------------------------------------
@@ -1272,8 +1290,20 @@ function testReport() {
   const text = formatReportText_(r, true, 'closed', 'https://x');
   t('chat text: spoilers, vs last month, archive link', [/<tg-spoiler>Rp5\.000\.000<\/tg-spoiler>/.test(text), /income ▲25%/.test(text),
     /Full report/.test(text), /PTG-001/.test(text)], [true, true, true, true]);
+  // A long report (many wallets, amounts hidden) used to be cut inside a tag, which Telegram refuses
+  const many = [];
+  for (let i = 0; i < 30; i++) many.push({ name: 'Wallet ' + i, group: 'Spending', start: 1000000, end: 2500000, change: 1500000, active: true });
+  const long = formatReportText_(Object.assign({}, r, { wallets: many, categories: many.map(function (w) { return { name: w.name, amount: 50000, pct: 0.1 }; }),
+    budgets: many.map(function (w) { return { name: w.name, budget: 100000, spent: 50000 }; }) }), true, 'live', '');
+  const parts = splitMessage_(long, MESSAGE_PART_MAX);
+  t('long report: several messages, tags closed, under the Telegram limits, nothing lost', [long.length > 4096, parts.length > 1,
+    parts.every(function (x) {
+      return x.length <= MESSAGE_PART_MAX && (x.match(/<[a-z]/g) || []).length === (x.match(/<\/[a-z]/g) || []).length &&
+        (x.match(/<[a-z]/g) || []).length <= 100;
+    }), parts.join('').replace(/\n/g, '') === long.replace(/\n/g, '')], [true, true, true, true]);
+  t('short text stays one message', splitMessage_('a\n\nb', MESSAGE_PART_MAX), ['a\n\nb']);
   t('Report tab rows have 4 columns', reportSheetRows_(r).every(function (x) { return x.length === 4; }), true);
   const row = reportRowValues_(r, 'Closed', '', 'L', '');
   t('Monthly Report row', [row['Month Key'], row['Net Worth']], [202610, 8029700]);
-  console.log((pass === 12 ? 'PASS' : 'FAIL') + ': testReport ' + pass + '/12');
+  console.log((pass === 14 ? 'PASS' : 'FAIL') + ': testReport ' + pass + '/14');
 }

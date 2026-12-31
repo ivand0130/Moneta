@@ -131,7 +131,7 @@ function parseCaption_(caption, ctx) {
   if (!r.ok) return r;
   return { ok: true, amount: noAmount ? null : r.amount, amountOptions: noAmount ? null : r.amountOptions,
     wallet: r.wallet, walletChoices: r.walletChoices, category: r.category, categoryHow: r.categoryHow, unknownTag: r.unknownTag,
-    note: r.note, date: r.date, dateGiven: !!r.dateGiven };
+    note: r.note, date: r.date, dateGiven: !!r.dateGiven, dateOptions: r.dateOptions || null, dateText: r.dateText };
 }
 
 /** "2026-09-24" → a Date at the current time of day (null if invalid or more than a day ahead). */
@@ -177,12 +177,13 @@ function buildReceiptDraft_(ocr, caption, ctx, now, image) {
   if (!cap.dateGiven && !ocrDate_(ocr.date, now)) warnings.push("ℹ️ No date on the receipt, so it's dated today.");
   return { ok: true, d: {
     type: 'Expense', amount: amount, amountOptions: amount ? null : (totals.length > 1 ? totals : null),
-    amountReason: 'receipt', amountText: merchant, date: date.getTime(), dateNeedsConfirm: false,
+    amountReason: 'receipt', amountText: merchant, date: date.getTime(),
+    dateNeedsConfirm: !!cap.dateOptions, dateOptions: cap.dateOptions || null, dateText: cap.dateText || '', // caption "1/1": which year?
     wallet: wallet, walletChoices: walletChoices, walletHow: walletHow, toWallet: null, toWalletChoices: null,
     category: category || null, categoryHow: categoryHow || '', unknownTag: cap.unknownTag || null,
     note: [merchant, cap.note].filter(String).join(' · ').slice(0, 200), extra: null, feeChecked: true,
     inputSource: 'OCR-Receipt', receipt: { merchant: merchant, date: midnight_(date).getTime() },
-    ocrHeader: '🧾 Read from receipt: ' + escapeHtml_(merchant) + ' · ' + formatDate_(date) + (ocr.total ? ' · Total ' + formatRp_(ocr.total) : ''),
+    ocrHeader: '🧾 Read from receipt: ' + escapeHtml_(merchant) + (cap.dateOptions ? '' : ' · ' + formatDate_(date)) + (ocr.total ? ' · Total ' + formatRp_(ocr.total) : ''),
     ocrWarnings: warnings, image: image || null
   } };
 }
@@ -627,7 +628,8 @@ function startOcrSplit_(chatId, msgId, ocr, caption, image, ctx) {
   const now = new Date();
   const date = cap.dateGiven ? cap.date : (ocrDate_(ocr.date, now) || now);
   const p = newPending_(chatId, 'ocr', {
-    merchant: ocr.merchant || 'Split bill', issuer: ocr.issuer, date: date.getTime(), total: ocr.total, payer: ocr.payer,
+    merchant: ocr.merchant || 'Split bill', issuer: ocr.issuer, date: date.getTime(),
+    dateOptions: cap.dateOptions || null, dateText: cap.dateText || '', total: ocr.total, payer: ocr.payer,
     people: ocr.participants.map(function (x) { return { raw: x.name, amount: x.amount, confidence: x.confidence, name: null, known: false }; }),
     totalConfidence: ocr.totalConfidence, meIdx: null, meHow: '', payerIdx: null, mismatchOk: false, dupOk: false, paidBack: null,
     wallet: cap.wallet, walletChoices: cap.walletChoices, walletHow: cap.wallet ? 'mentioned' : '', category: cap.category || null,
@@ -638,7 +640,7 @@ function startOcrSplit_(chatId, msgId, ocr, caption, image, ctx) {
 }
 
 function ocrSplitTitle_(d) {
-  return '🧾 <b>GoPay Split Bill</b> · ' + escapeHtml_(d.merchant) + ' · ' + formatDate_(d.date) +
+  return '🧾 <b>GoPay Split Bill</b> · ' + escapeHtml_(d.merchant) + (d.dateOptions ? '' : ' · ' + formatDate_(d.date)) +
     (d.total ? ' · Total ' + formatRp_(d.total) : '');
 }
 
@@ -648,6 +650,11 @@ function advanceOcrSplit_(p, ctx) {
   const title = ocrSplitTitle_(d);
   const list = d.people.map(function (x, i) { return (i + 1) + '. ' + escapeHtml_(x.raw) + ' · ' + formatRp_(x.amount); }).join('\n');
 
+  // 0. A caption date without a year that could be two dates.
+  if (d.dateOptions) {
+    const q = dateQuestion_(p);
+    return showStep_(p, title + '\n\n' + q.text, [q.buttons, cancelRow_(p)]);
+  }
   // 1. Which participant is me (my GoPay name from Users; asked and remembered otherwise).
   if (d.meIdx === null) {
     const user = getUserByChatId_(p.chatId);
@@ -813,7 +820,8 @@ function ocrCallback_(p, action, arg, user) {
     case 'w': d.wallet = p.opts[Number(arg)]; d.walletChoices = null; d.walletHow = 'chosen'; break;
     case 'cat': return askCategory_(p, ctx);
     case 'wal': return askWallet_(p, ctx, 'wallet');
-    case 'today': d.date = Date.now(); break;
+    case 'dok': confirmDate_(d, arg); break;
+    case 'today': useToday_(d); break;
     case 'y': return saveOcrHutang_(p, ctx, user);
   }
   advanceOcrSplit_(p, ctx);

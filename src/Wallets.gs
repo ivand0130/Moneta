@@ -226,7 +226,7 @@ function beginAdjust_(chatId, args, cmdId) {
   }
   const p = newPending_(chatId, 'adj', {
     wallet: r.wallet, walletChoices: r.walletChoices, actual: r.actual, amountOptions: r.amountOptions,
-    amountText: r.amountText, date: r.date.getTime(), dateNeedsConfirm: r.dateNeedsConfirm, dateText: r.dateText,
+    amountText: r.amountText, date: r.date.getTime(), dateNeedsConfirm: r.dateNeedsConfirm, dateOptions: r.dateOptions, dateText: r.dateText,
     note: r.note, cmdId: cmdId || null
   });
   stepAdjust_(p);
@@ -241,9 +241,8 @@ function stepAdjust_(p, notice) {
     return showAdjustStep_(p, '🤔 Which balance did you mean by "' + escapeHtml_(d.amountText) + '"?', rows);
   }
   if (d.dateNeedsConfirm) {
-    const label = formatDate_(d.date);
-    return showAdjustStep_(p, '📅 I read "' + escapeHtml_(d.dateText) + '" as <b>' + label + '</b>. Is that right?',
-      [[btn_(p, '✅ ' + label, 'dok'), btn_(p, '📅 Today', 'today')], cancelRow_(p)]);
+    const q = dateQuestion_(p);
+    return showAdjustStep_(p, q.text, [q.buttons, [btn_(p, '📅 Today', 'today')], cancelRow_(p)]);
   }
   const wallets = cashWallets_(loadWallets_(ss));
   const w = findWallet_(wallets, d.wallet);
@@ -268,7 +267,8 @@ function stepAdjust_(p, notice) {
     '⚖️ <b>Adjust balance · ' + escapeHtml_(w.name) + '</b>\n' +
     'Recorded: ' + money_(d.recorded) + '\nActual: ' + money_(d.actual) + '\n' +
     'Adjustment: ' + spoiler_(formatRpSigned_(d.diff)) + (d.diff > 0 ? ' (money in)' : ' (money out)') + '\n' +
-    '📅 ' + formatDate_(d.date) + (d.note ? '\n📝 ' + escapeHtml_(d.note) : '') +
+    '📅 ' + formatDate_(d.date) + (futureDateWarning_(d.date) ? '\n' + futureDateWarning_(d.date) : '') +
+    (d.note ? '\n📝 ' + escapeHtml_(d.note) : '') +
     '\n<i>Adjustments never count as income or expense.</i>\n\nSave?',
     [[btn_(p, '✅ Yes', 'y'), btn_(p, '❌ No', 'n')]]);
 }
@@ -299,8 +299,8 @@ function adjustCallback_(p, action, arg, user) {
   const d = p.d;
   if (action === 'n') return finishAdjust_(p, '❌ Cancelled. Nothing was saved.');
   if (action === 'aam') { d.actual = d.amountOptions[Number(arg)]; d.amountOptions = null; }
-  if (action === 'dok') d.dateNeedsConfirm = false;
-  if (action === 'today') { d.date = Date.now(); d.dateNeedsConfirm = false; }
+  if (action === 'dok') confirmDate_(d, arg);
+  if (action === 'today') useToday_(d);
   if (action === 'aw') { d.wallet = p.opts[Number(arg)]; d.walletChoices = null; }
   if (action === 'y') {
     const ss = openMainSheet_();

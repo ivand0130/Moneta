@@ -302,9 +302,7 @@ function formatReportText_(r, hide, state, link) {
     if (r.closedItems.length > REPORT_LIST_MAX) L.push('• … ' + (r.closedItems.length - REPORT_LIST_MAX) + ' more');
   }
   if (link) L.push('', '📄 <a href="' + escapeHtml_(link) + '">Full report (archive sheet)</a>');
-  let text = L.join('\n');
-  if (text.length > 4000) text = text.slice(0, 3900).replace(/<[^>]*$/, '') + '\n…(shortened — see the full report)';
-  return text;
+  return L.join('\n'); // may be long: sendTimed_ splits it into several messages
 }
 
 /** "12 Oct". */
@@ -464,12 +462,17 @@ function startReport_(chatId, args) {
   sendTimed_(chatId, buildClosedReportText_(ss, reportRows, key, hide), REPORT_DELETE_SECONDS);
 }
 
-/** Sends a message that deletes itself after the given seconds (cleanup trigger), with a note saying so. */
+/**
+ * Sends a message that deletes itself after the given seconds (cleanup
+ * trigger), with a note saying so. A long text goes out as several messages.
+ */
 function sendTimed_(chatId, text, seconds) {
   const timed = cleanupTriggerInstalled_();
-  const sent = sendMessage(chatId, text + (timed ? '\n\n🕒 This message will be deleted in ' + formatDelay_(seconds) + '.' : ''));
-  if (timed) scheduleDelete_(chatId, sent.message_id, seconds);
-  return sent;
+  const note = timed ? '\n\n🕒 This message will be deleted in ' + formatDelay_(seconds) + '.' : '';
+  splitMessage_(text + note, MESSAGE_PART_MAX).forEach(function (part) {
+    const sent = sendMessage(chatId, part);
+    if (timed) scheduleDelete_(chatId, sent.message_id, seconds);
+  });
 }
 
 /**

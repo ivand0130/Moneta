@@ -703,6 +703,16 @@ Still to change in code that is already built:
 - Owner decision 2026-12-30: a decimal needs a unit (k, rb or jt). "19.2" is
   never assumed to be 19.200 (the bot asks); "19.2rb" / "50.5rb" are clear and
   no longer asked about. Not yet deployed: needs clasp push + a new version
+- Owner decision 2026-12-31: future dates. "besok" / "tomorrow" are read
+  (before: logged as today, word left in the note); a date without a year that
+  could be two years is asked (dateWithoutYear_ → dateOptions →
+  dateQuestion_ / confirmDate_ in Confirm.gs, shared by expenses, debts,
+  /adjust, investments and photo captions). Not yet deployed
+- /report bug 2026-12-31: with Hide amounts = Yes a report over 4000
+  characters (tags included) was cut inside a <tg-spoiler>, which Telegram
+  refuses → "Sorry, something went wrong". Now splitMessage_ sends it as
+  several messages, cut only between lines. Reproduced in Node; the owner's
+  own error (Logs tab) has not been seen yet, so confirm after deploying
 - Formulas written by script must be written while the sheet locale is
   en_US (comma syntax); in id_ID they are a parse error. Template is built
   in en_US and switched to id_ID at the end; Sheets converts parsed formulas

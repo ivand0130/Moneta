@@ -162,6 +162,7 @@ function startTransaction_(message) {
     amountText: parsed.amountText,
     date: parsed.date.getTime(),
     dateNeedsConfirm: parsed.dateNeedsConfirm,
+    dateOptions: parsed.dateOptions || null,
     dateText: parsed.dateText,
     wallet: parsed.wallet,
     walletChoices: parsed.walletChoices,
@@ -339,9 +340,57 @@ function askReceived_(p) {
 
 /** "tgl 10" was read as the nearest past 10th: confirm it or pick another date. */
 function askDateConfirm_(p) {
-  const label = formatDate_(p.d.date);
-  showStep_(p, summaryLine_(p) + '\n📅 I read "' + escapeHtml_(p.d.dateText) + '" as <b>' + label + '</b>. Is that right?',
-    [[btn_(p, '✅ ' + label, 'dok'), btn_(p, '✏️ Other date', 'ef', 'date')], cancelRow_(p)]);
+  const q = dateQuestion_(p);
+  showStep_(p, summaryLine_(p) + '\n' + q.text, [q.buttons, [btn_(p, '✏️ Other date', 'ef', 'date')], cancelRow_(p)]);
+}
+
+/**
+ * The date question every flow uses: "which year?" when none was typed and
+ * two are possible, otherwise "is this the date?". Its buttons send 'dok'
+ * (→ confirmDate_).
+ */
+function dateQuestion_(p) {
+  const d = p.d;
+  if (d.dateOptions) {
+    return { text: '📅 "' + escapeHtml_(d.dateText) + '" has no year. Which date did you mean?',
+      buttons: d.dateOptions.map(function (v, i) { return btn_(p, formatDate_(v), 'dok', i); }) };
+  }
+  const label = formatDate_(d.date);
+  return { text: '📅 I read "' + escapeHtml_(d.dateText) + '" as <b>' + label + '</b>. Is that right?',
+    buttons: [btn_(p, '✅ ' + label, 'dok')] };
+}
+
+/** A 'dok' button: takes the picked date (or keeps the one that was read). */
+function confirmDate_(d, arg) {
+  if (d.dateOptions) {
+    if (!d.dateOptions[Number(arg)]) return; // not one of the buttons: ask again
+    d.date = d.dateOptions[Number(arg)];
+  }
+  d.dateOptions = null;
+  d.dateNeedsConfirm = false;
+}
+
+/** "Use today". */
+function useToday_(d) {
+  d.date = Date.now();
+  d.dateOptions = null;
+  d.dateNeedsConfirm = false;
+}
+
+/** A typed date (Edit → Date) into the draft; false if it can't be read. No year and two possible → asked next. */
+function setTypedDate_(d, text, now) {
+  const r = parseDateOnly_(text, now);
+  if (r === null) return false;
+  d.date = r.date.getTime();
+  d.dateOptions = r.dateOptions || null;
+  d.dateNeedsConfirm = !!r.dateOptions;
+  d.dateText = r.text || '';
+  return true;
+}
+
+/** The warning every preview shows for a date after now, or ''. */
+function futureDateWarning_(date) {
+  return date > Date.now() + 60000 ? '⚠️ This date is in the future.' : '';
 }
 
 const AMOUNT_REASONS = {
@@ -480,7 +529,7 @@ function previewChecks_(p, ctx, entries) {
       out.push('⚠️ ' + escapeHtml_(name) + ' would go negative (' + formatRp_(w.balance + deltas[name]) + ').');
     }
   });
-  if (d.date > Date.now() + 60000) out.push('⚠️ This date is in the future.');
+  if (futureDateWarning_(d.date)) out.push(futureDateWarning_(d.date));
   return out;
 }
 
@@ -516,7 +565,7 @@ function showEditMenu_(p, ctx) {
 const EDIT_PROMPTS = {
   amount: 'Send the new amount, e.g. <code>75rb</code>.',
   xamount: 'Send the fee / spent amount, e.g. <code>2.5rb</code>.',
-  date: 'Send the new date, e.g. <code>kemarin</code>, <code>10</code> (the last 10th), <code>20/09</code> or <code>5 okt</code>.',
+  date: 'Send the new date, e.g. <code>kemarin</code>, <code>besok</code>, <code>10</code> (the last 10th), <code>20/09</code> or <code>5 okt</code>.',
   note: 'Send the new note.'
 };
 
@@ -568,11 +617,10 @@ function trxCallback_(p, action, arg, user) {
       }
       break;
     case 'dok':
-      d.dateNeedsConfirm = false;
+      confirmDate_(d, arg);
       break;
     case 'today':
-      d.date = Date.now();
-      d.dateNeedsConfirm = false;
+      useToday_(d);
       break;
     case 'e':
       return showEditMenu_(p, ctx);
@@ -652,13 +700,10 @@ function handlePendingText_(p, message) {
     else d.extra = newFeeExtra_(a.value, loadCtx_()); // "Add fee"
     d.extra.suggested = false;
   } else if (p.awaitText === 'date') {
-    const date = parseDateOnly_(text, new Date());
-    if (date === null) {
+    if (!setTypedDate_(d, text, new Date())) {
       sendMessage(p.chatId, "I couldn't read that date. Try <code>kemarin</code>, <code>20/09</code> or <code>5 okt</code>.");
       return;
     }
-    d.date = date.getTime();
-    d.dateNeedsConfirm = false;
   } else if (p.awaitText === 'note') {
     d.note = text.slice(0, 200);
   }

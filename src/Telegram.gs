@@ -38,6 +38,32 @@ function tgCall_(method, payload) {
   return body.result;
 }
 
+// Longest HTML per message when a text is split. Telegram allows 4096 characters and 100 formatted pieces;
+// with amounts hidden (<tg-spoiler>) this stays under both, so no amount loses its spoiler.
+const MESSAGE_PART_MAX = 3000;
+
+/**
+ * Splits HTML text into parts of at most `max` characters, only between lines
+ * (every line closes its own tags; a cut inside a tag makes Telegram refuse
+ * the message), and before a section (blank line) when there is one.
+ */
+function splitMessage_(text, max) {
+  const parts = [];
+  let lines = String(text).split('\n');
+  while (lines.join('\n').length > max) {
+    let n = 0;
+    let size = 0;
+    while (n < lines.length && size + lines[n].length + 1 <= max + 1) { size += lines[n].length + 1; n++; }
+    n = Math.max(n, 1);
+    const blank = lines.slice(0, n + 1).lastIndexOf('');
+    const cut = blank > 0 ? blank : n;
+    parts.push(lines.slice(0, cut).join('\n'));
+    lines = lines.slice(lines[cut] === '' ? cut + 1 : cut);
+  }
+  if (lines.join('').trim() !== '') parts.push(lines.join('\n'));
+  return parts;
+}
+
 /** Sends an HTML message. options can add e.g. reply_markup. Returns the Message. */
 function sendMessage(chatId, text, options) {
   const payload = Object.assign({

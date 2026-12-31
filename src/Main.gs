@@ -289,7 +289,7 @@ function buildHelpText_() {
     '• <code>transfer 1jt BCA ke GoPay admin 2.5rb</code> → transfer + fee (taken out of the 1jt)',
     '• <code>transfer 1jt BCA ke GoPay sampai 997.500</code> → I ask what the difference was',
     '• <code>transfer 1jt BCA ke IPOT, 200rb untuk makan</code> → transfer, then 200rb spent from IPOT',
-    '• <code>25rb parkir kemarin</code> (or kmrn), <code>… tgl 10</code>, <code>… 20/09</code>, <code>… 5 okt</code> → another date',
+    '• <code>25rb parkir kemarin</code> (or kmrn), <code>… besok</code>, <code>… tgl 10</code>, <code>… 20/09</code>, <code>… 5 okt</code> → another date',
     '• <code>30rb obat #health</code> → choose the category yourself',
     '',
     '🤝 <b>Hutang / piutang</b>',

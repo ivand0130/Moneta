@@ -49,6 +49,9 @@ const WALLET_CONNECTORS = ['dari', 'ke', 'pakai', 'pake', 'via', 'lewat', 'from'
 const DEST_CONNECTORS = ['ke', 'to', '->', '→'];
 const SOURCE_CONNECTORS = ['dari', 'from'];
 const DATE_FILLERS = ['tgl', 'tanggal', 'on'];
+const TOMORROW_WORDS = ['besok', 'besuk', 'bsk', 'bsok', 'tomorrow'];
+// A date without a year that comes back within this many days could mean the coming one ("1/1" on 31 Dec).
+const SOON_DAYS = 31;
 const YESTERDAY_WORDS = ['kemarin', 'kmarin', 'kmrn', 'kmrin', 'kemaren', 'kmren', 'yesterday'];
 
 /** Lowercase, without surrounding punctuation. */
@@ -137,8 +140,31 @@ function makeDate_(y, m, d, now) {
 }
 
 /**
+ * "1/1" or "5 okt" (no year). A date that already passed this year is that
+ * one ("20/09" in December). If it is still ahead this year, or comes back
+ * within SOON_DAYS, both years are possible: dateOptions, earliest first.
+ */
+function dateWithoutYear_(d, m, text, now) {
+  const year = now.getFullYear();
+  const current = makeDate_(year, m, d, now);
+  if (!current) return { error: 'invalid_date', text: text };
+  let options;
+  if (current.getTime() > now.getTime() + 60000) {
+    options = [makeDate_(year - 1, m, d, now), current];
+  } else {
+    const next = makeDate_(year + 1, m, d, now);
+    if (!next || next.getTime() > now.getTime() + SOON_DAYS * 86400000) return { date: current };
+    options = [current, next];
+  }
+  options = options.filter(Boolean); // 29 Feb exists only in leap years
+  return { date: options[0], needsConfirm: true, text: text, dateOptions: options.map(function (x) { return x.getTime(); }) };
+}
+
+/**
  * Finds a date in tokens (marks them used). Returns
  *   { date } | { error: 'invalid_date' | 'multiple_dates', text } | {} (none).
+ * needsConfirm = the bot asks first. dateOptions (timestamps) = no year was
+ * typed and more than one is possible, so the user picks; never assumed.
  */
 function extractDate_(tokens, now) {
   const found = [];
@@ -149,15 +175,11 @@ function extractDate_(tokens, now) {
     }
   };
   const resolve = function (d, m, y, text) {
-    let year = y;
-    if (year === null) {
-      year = now.getFullYear();
-      const candidate = makeDate_(year, m, d, now);
-      if (candidate && candidate.getTime() > now.getTime() + 60000) year -= 1;
-    } else if (year < 100) {
-      year += 2000;
+    if (y === null) {
+      found.push(dateWithoutYear_(d, m, text, now));
+      return;
     }
-    const date = makeDate_(year, m, d, now);
+    const date = makeDate_(y < 100 ? y + 2000 : y, m, d, now);
     found.push(date ? { date: date } : { error: 'invalid_date', text: text });
   };
 
@@ -171,6 +193,9 @@ function extractDate_(tokens, now) {
     if (YESTERDAY_WORDS.indexOf(t.clean) !== -1) {
       mark(i, 1);
       found.push({ date: dayWithTime_(now.getFullYear(), now.getMonth(), now.getDate() - 1, now) });
+    } else if (TOMORROW_WORDS.indexOf(t.clean) !== -1) {
+      mark(i, 1);
+      found.push({ date: dayWithTime_(now.getFullYear(), now.getMonth(), now.getDate() + 1, now) });
     } else if ((t.clean === 'tgl' || t.clean === 'tanggal') && /^\d{1,2}$/.test(next) &&
         MONTH_WORDS[next2] === undefined && Number(next) >= 1 && Number(next) <= 31) {
       // "tgl 10" without a month: the nearest 10th that is not in the future (confirmed by the user).
@@ -449,6 +474,7 @@ function parseTransaction_(text, ctx) {
     date: dateResult.date || new Date(now.getTime()),
     dateGiven: !!dateResult.date,
     dateNeedsConfirm: !!dateResult.needsConfirm,
+    dateOptions: dateResult.dateOptions || null,
     dateText: dateResult.text || '',
     wallet: wallet,
     walletChoices: walletChoices,
@@ -535,18 +561,19 @@ function extractTransferExtra_(tokens, amounts, ctx, tag) {
 
 /**
  * Reads just a date ("kemarin", "20/09", "5 okt 2025"), for the Edit → Date
- * step. Returns a Date or null.
+ * step. Returns { date, dateOptions?, text? } (see extractDate_) or null.
  */
 function parseDateOnly_(text, now) {
   if (/^\s*\d{1,2}\s*$/.test(text) && Number(text) >= 1 && Number(text) <= 31) {
-    return nearestPastDay_(Number(text), now); // just "10" → the nearest past 10th
+    const day = nearestPastDay_(Number(text), now); // just "10" → the nearest past 10th
+    return day ? { date: day } : null;
   }
   const tokens = String(text).trim().split(/\s+/).filter(String).map(function (raw) {
     return { raw: raw, clean: cleanToken_(raw), used: false };
   });
   const result = extractDate_(tokens, now);
   const leftover = tokens.some(function (t) { return !t.used; });
-  return result.date && !leftover ? result.date : null;
+  return result.date && !leftover ? result : null;
 }
 
 /**
@@ -615,6 +642,7 @@ function parseAdjust_(text, ctx) {
     amountText: amountText,
     date: dateResult.date || new Date(now.getTime()),
     dateNeedsConfirm: !!dateResult.needsConfirm,
+    dateOptions: dateResult.dateOptions || null,
     dateText: dateResult.text || '',
     note: note
   };
@@ -950,7 +978,7 @@ function parseDebt_(text, ctx) {
   const note = noteWords.join(' ').replace(/^[\s,.;:-]+|[\s,.;:-]+$/g, '');
   const base = {
     ok: true, kind: kind, debtType: debtType, term: term, date: start.date || new Date(now.getTime()),
-    dateNeedsConfirm: !!start.needsConfirm, dateText: start.text || '', due: due.date || null,
+    dateNeedsConfirm: !!start.needsConfirm, dateOptions: start.dateOptions || null, dateText: start.text || '', due: due.date || null,
     wallet: wallet, walletChoices: walletChoices, note: note, id: idTok ? idTok.clean.toUpperCase() : null, full: full
   };
 

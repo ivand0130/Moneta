@@ -81,9 +81,8 @@ function stepDebt_(p, ctx) {
     return showStep_(p, '🤔 The amount "' + escapeHtml_(d.amountText) + '" is unclear. Which did you mean?', rows);
   }
   if (d.dateNeedsConfirm) {
-    const label = formatDate_(d.date);
-    return showStep_(p, '📅 I read "' + escapeHtml_(d.dateText) + '" as <b>' + label + '</b>. Is that right?',
-      [[btn_(p, '✅ ' + label, 'dok'), btn_(p, '✏️ Other date', 'ef', 'date')], cancelRow_(p)]);
+    const q = dateQuestion_(p);
+    return showStep_(p, q.text, [q.buttons, [btn_(p, '✏️ Other date', 'ef', 'date')], cancelRow_(p)]);
   }
   if (isMonthClosed_(ctx.ss, d.date)) {
     const month = Utilities.formatDate(new Date(d.date), Session.getScriptTimeZone(), 'MMMM yyyy');
@@ -362,7 +361,8 @@ function debtPreviewButtons_(p) {
 function buildDebtPreview_(p, ctx, footer) {
   const d = p.d;
   const lines = d.ocrHeader ? [d.ocrHeader, ''] : []; // a GoPay Split Bill photo
-  const dateLine = '📅 ' + formatDate_(d.date) + (d.note ? '\n📝 ' + escapeHtml_(d.note) : '');
+  const future = futureDateWarning_(d.date);
+  const dateLine = '📅 ' + formatDate_(d.date) + (future ? '\n' + future : '') + (d.note ? '\n📝 ' + escapeHtml_(d.note) : '');
   const newContacts = [];
   if (d.kind === 'new' && !d.group) {
     const piutang = d.debtType === 'Piutang';
@@ -463,8 +463,8 @@ function debtCallback_(p, action, arg, user) {
   const ctx = loadDebtCtx_();
   switch (action) {
     case 'dam': d.amount = d.amountOptions[Number(arg)]; d.amountOptions = null; break;
-    case 'dok': d.dateNeedsConfirm = false; break;
-    case 'today': d.date = Date.now(); d.dateNeedsConfirm = false; break;
+    case 'dok': confirmDate_(d, arg); break;
+    case 'today': useToday_(d); break;
     case 'dw': d.wallet = p.opts[Number(arg)]; d.walletChoices = null; break;
     case 'dc': d.category = p.opts[Number(arg)]; d.categoryHow = 'chosen'; break;
     case 'xc': d.extraCategory = p.opts[Number(arg)]; break;
@@ -549,10 +549,7 @@ function handleDebtText_(p, message) {
   } else if (p.awaitText === 'note') {
     d.note = text.slice(0, 200);
   } else if (p.awaitText === 'date') {
-    const date = parseDateOnly_(text, now);
-    if (date === null) { sendMessage(p.chatId, "I couldn't read that date. Try <code>kemarin</code> or <code>20/09</code>."); return; }
-    d.date = date.getTime();
-    d.dateNeedsConfirm = false;
+    if (!setTypedDate_(d, text, now)) { sendMessage(p.chatId, "I couldn't read that date. Try <code>kemarin</code> or <code>20/09</code>."); return; }
   } else if (p.awaitText === 'due') {
     const due = extractDueDate_(tokenize_('tempo ' + text), now);
     if (!due.date) { sendMessage(p.chatId, "I couldn't read that due date. Try <code>30/10</code> or <code>5 hari</code>."); return; }
